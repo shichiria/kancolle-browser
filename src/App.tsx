@@ -273,9 +273,6 @@ function App() {
       setQuestProgress(map);
     }).catch(console.error);
 
-    // Load existing battle logs
-    refreshBattleLogs();
-
     // Load Google Drive sync status
     invoke<DriveStatus>("get_drive_status").then(setDriveStatus).catch(console.error);
 

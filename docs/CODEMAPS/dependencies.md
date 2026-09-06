@@ -1,46 +1,31 @@
-<!-- Generated: 2026-03-22 | Files scanned: 3 | Token estimate: ~500 -->
+<!-- Updated: 2026-09-05 -->
 # Dependencies
 
-## Rust (Cargo.toml)
-### Core
-- tauri 2 (tray-icon, macos-proxy, macos-private-api, unstable)
-- tauri-plugin-opener 2
-- tokio (full) — async runtime
-- serde/serde_json — serialization
+## Rust
 
-### Networking
-- hudsucker 0.24 (rcgen-ca, rustls-client) — HTTP proxy
-- http 1, hyper 1, http-body-util — HTTP primitives
-- rustls 0.23 — TLS
-- url 2 — URL parsing
+- Tauri 2 with tray, macOS proxy/private API and unstable window features.
+- `ideamans-hudsucker` 0.25 with `rcgen-ca` and `rustls-client` for the local MITM proxy.
+- Tokio, Hyper, hyper-util, http-body-util, rustls and URL for async networking.
+- Serde/serde_json/serde_urlencoded for wire and storage formats.
+- google-drive3 7 and yup-oauth2 12 for Drive sync.
+- chrono, flate2, brotli, md-5, base64, image, dirs, open, mime, log and env_logger.
+- tauri-plugin-opener 2 and tauri-plugin-dialog 2.
+- Windows: webview2-com 0.38, windows-core/windows-sys 0.61.
+- macOS: objc2 0.6 and objc2-foundation 0.3.
 
-### Google Drive
-- google-drive3 7.0 — Drive API
-- yup-oauth2 12 — OAuth2
-- hyper-util, hyper-rustls — HTTP client for Drive
+## Frontend
 
-### Utilities
-- chrono (serde) — date/time
-- flate2 — gzip decompression
-- brotli 8 — brotli decompression
-- base64 0.22, md-5 0.10, image 0.25 (png)
-- dirs 6, open 5, mime, serde_urlencoded
-- log, env_logger — logging
+- Runtime: React/React DOM 19, Tauri API/opener 2 and lz-string 1.5.
+- Tooling: TypeScript 5.8, Vite 7, Vitest 4, React plugin 4 and Tauri CLI 2.
 
-### Platform-specific
-- macOS: objc2, objc2-foundation (NSValue)
-- Windows: webview2-com 0.38, windows-core 0.61
+Versions in `package.json` use compatible ranges; `package-lock.json` is authoritative for installed JavaScript versions.
 
-## Frontend (package.json)
-### Runtime
-- react 19.1, react-dom 19.1
-- @tauri-apps/api 2, @tauri-apps/plugin-opener 2
+## External services
 
-### Dev
-- typescript 5.8, vite 7, @vitejs/plugin-react 4
-- @types/react 19.1, @types/react-dom 19.1
-- @tauri-apps/cli 2
+- KanColle/DMM endpoints through the embedded WebView and local proxy.
+- Google OAuth and Drive API when sync is enabled.
+- `kc.noro6.net` and `noro6.github.io` for explicitly requested event-formation reference resolution.
 
-## External Services
-- Google Drive API (sync)
-- KanColle game servers (via proxy)
+## Audit snapshot
+
+`npm audit` on 2026-09-05 reports zero vulnerabilities after a compatible lockfile update. Notable resolved tooling versions are Vite 7.3.6, esbuild 0.28.2 and Browserslist 4.28.9. See [code-review.md](../code-review.md) for the review history.

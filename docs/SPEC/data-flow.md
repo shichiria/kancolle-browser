@@ -66,11 +66,11 @@
 
 macOS / Windows 共に **同一のプロキシベース傍受方式** を採用している。
 MEMORY.md に記載の「Windows WebView2 ネイティブ API」は過去の検討であり、
-現在の実装では両プラットフォームとも `proxy_url()` 経由でプロキシを使用する。
+現在の実装では両プラットフォームともローカルプロキシを使用する。macOSは `proxy_url()`、Windowsは `--proxy-server` 起動引数で接続する。
 
 ```
   macOS: WKWebView + proxy_url(http://127.0.0.1:19080)
-  Windows: WebView2 + proxy_url(http://127.0.0.1:19080)
+  Windows: WebView2 + --proxy-server=http://127.0.0.1:<port>
          |
          v
   hudsucker MITM Proxy (src-tauri/src/proxy/mod.rs)

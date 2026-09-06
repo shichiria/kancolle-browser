@@ -634,6 +634,20 @@ mod tests {
     }
 
     #[test]
+    fn game_control_bar_does_not_contain_overlay_toggles() {
+        let script = build_game_init_script(&BrowserIdentity::fallback());
+
+        for removed_id in [
+            "id=\"kc-minimap\"",
+            "id=\"kc-formation\"",
+            "id=\"kc-taiha\"",
+            "id=\"kc-battle-info\"",
+        ] {
+            assert!(!script.contains(removed_id));
+        }
+    }
+
+    #[test]
     fn game_control_bar_opens_event_window() {
         let script = build_game_init_script(&BrowserIdentity::fallback());
 

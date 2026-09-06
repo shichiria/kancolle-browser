@@ -385,6 +385,14 @@ pub fn run() {
             let sync_dir = data_dir.join("sync");
             info!("Sync dir: {}", sync_dir.display());
 
+            // Register the ordered API consumer before the proxy can receive
+            // any game responses.
+            let game_state = app.state::<GameState>().inner.clone();
+            app.manage(api::ApiDispatcher::start(
+                app.handle().clone(),
+                GameState { inner: game_state },
+            ));
+
             let state = app.state::<AppState>();
             state.prefs.game_muted.store(
                 settings::restore_flag(&data_dir, settings::GAME_MUTED, false),

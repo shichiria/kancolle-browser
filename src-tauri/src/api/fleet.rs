@@ -4,6 +4,10 @@ use tauri::{AppHandle, Emitter};
 use super::models;
 use super::ship::{collect_ship_marks, resolve_command_facility};
 
+fn cached_fleet(fleets: &[models::FleetSummary], fleet_id: i32) -> Option<&models::FleetSummary> {
+    fleets.iter().find(|fleet| fleet.id == fleet_id)
+}
+
 /// Process api_req_hensei/change - fleet composition change
 /// request body has: api_id (fleet 1-4), api_ship_idx (position 0-5), api_ship_id (ship instance ID, -1=remove, -2=remove all except flagship)
 pub(super) fn process_hensei_change(
@@ -129,6 +133,12 @@ pub(super) fn emit_fleet_update(
     app: &AppHandle,
     timer_reason: crate::nozaki_timer::SyncReason,
 ) {
+    let cached_fleets = state
+        .sortie
+        .last_port_summary
+        .as_ref()
+        .map(|port| port.fleets.as_slice())
+        .unwrap_or_default();
     let fleets: Vec<models::FleetSummary> = state
         .profile
         .fleets
@@ -174,9 +184,14 @@ pub(super) fn emit_fleet_update(
 
             models::FleetSummary {
                 id: fleet_id,
-                name: format!("第{}艦隊", i + 1),
+                name: cached_fleet(cached_fleets, fleet_id)
+                    .map(|fleet| fleet.name.clone())
+                    .unwrap_or_else(|| format!("第{}艦隊", i + 1)),
                 ships,
-                expedition: None, // Expedition info not available from hensei APIs
+                // Composition and equipment APIs do not include mission data.
+                // Preserve the last authoritative port value for other fleets.
+                expedition: cached_fleet(cached_fleets, fleet_id)
+                    .and_then(|fleet| fleet.expedition.clone()),
             }
         })
         .collect();
@@ -191,6 +206,30 @@ pub(super) fn emit_fleet_update(
         Err(e) => error!("Failed to emit fleet-updated: {}", e),
     }
     crate::nozaki_timer::sync(app, state, timer_reason);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cached_fleet_keeps_expedition_metadata_for_partial_updates() {
+        let fleets = vec![models::FleetSummary {
+            id: 2,
+            name: "第二艦隊".to_string(),
+            ships: Vec::new(),
+            expedition: Some(models::ExpeditionInfo {
+                mission_id: 5,
+                mission_name: "海上護衛任務".to_string(),
+                return_time: 1_800_000,
+            }),
+        }];
+
+        let cached = cached_fleet(&fleets, 2).expect("fleet should be retained");
+        assert_eq!(cached.name, "第二艦隊");
+        assert_eq!(cached.expedition.as_ref().unwrap().mission_id, 5);
+        assert!(cached_fleet(&fleets, 1).is_none());
+    }
 }
 
 /// Parse expedition info from a fleet's api_mission array.

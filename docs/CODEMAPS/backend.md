@@ -1,168 +1,68 @@
-<!-- Generated: 2026-05-05 | Updated: 2026-07-11 | Token estimate: ~1150 -->
+<!-- Updated: 2026-09-05 -->
 # Backend (Rust/Tauri)
 
-## Modules (lib.rs → 20 modules)
-action_log, api, battle_log, ca, commands, cookie, drive_sync, expedition,
-game_window, improvement, kantai, management, migration, mouse_hook,
-overlay, proxy, quest_progress, quests, senka, sortie_quest, ui_event
+## Modules
 
-api/ サブモジュール: mod, models, battle, ship, fleet, formation, minimap,
-air_corps (基地航空隊), battle_info (戦闘情報オーバーレイ), dto/, tests
+`lib.rs` declares 27 modules:
 
-## Tauri Commands (lib.rs → invoke_handler)
-### Game Window (`game_window/{mod,windows,macos}.rs`)
-open_game_window, close_game_window, set_game_zoom, toggle_game_mute, get_game_mute
+```text
+action_log, api, battle_log, ca, commands, cookie, diagnostics,
+drive_sync, events, expedition, game_window, improvement, log_io,
+migration, mouse_hook, nozaki_timer, overlay, practice_alert, proxy,
+quest_progress, senka, sensitive, settings, ship_selector, sortie_quest, ui_event,
+window_toggle
+```
 
-### Management Window (management.rs) — React SPA hide/show
-show_management_window, hide_management_window, toggle_management_window
+The `api/` package is split into parsing (`parse.rs`, `dto/`, `models/wire.rs`), mutation (`dispatch.rs`, `port.rs`, `ship.rs`, `fleet.rs`, `battle.rs`, `air_corps.rs`) and presentation helpers (`models/summary.rs`, `screen.rs`, `formation.rs`, `minimap.rs`, `battle_info.rs`).
 
-### Kantai Window (kantai.rs) — Fleet panel hide/show
-show_kantai_window, hide_kantai_window, toggle_kantai_window
+## Main commands
 
-### Quests Window (window_toggle.rs) — Quest view hide/show
-show_quests_window, hide_quests_window, toggle_quests_window
+- Game/window: zoom, mute, screenshot settings, and show/hide/toggle for six auxiliary windows.
+- Data: fleets, ships, equipment, air bases, event gauges, expeditions, quests, battle logs and improvements.
+- Overlay: minimap, formation hint, battle information, taiha warning, Cond, support timers and notifications.
+- Storage: cache clearing, browser reset, cookies, raw API capture and Google Drive sync.
+- Debugging: action logs, inferred screen/fleet/quest filters and captured sample summary.
 
-### Improvement Window (window_toggle.rs) — 改修 view hide/show
-show_improvement_window, hide_improvement_window, toggle_improvement_window
+The canonical command list is the `invoke_handler` registration in [lib.rs](../../src-tauri/src/lib.rs).
 
-### Ships Window (window_toggle.rs) — 艦娘一覧 view hide/show
-show_ships_window, hide_ships_window, toggle_ships_window
+## API interception
 
-### Proxy/Cert (commands.rs, ca.rs)
-get_proxy_port, is_ca_installed, install_ca_cert
+`proxy::KanColleHandler` collects request bodies and calls `api::process_api` for `/kcsapi/*` responses. `parse::parse` converts known endpoints to `ParsedApi`; `dispatch::apply` updates `GameStateInner` and emits frontend events.
 
-### Debug (commands.rs)
-get_action_log, get_current_screen, get_current_fleet, get_quest_filters
+Screen state is inferred from API endpoints and observed click coordinates. `ui_event::Screen` includes port, sortie, practice, expedition, composition, remodel, supply, repair, factory, quest, item, furniture and result sub-screens.
 
-### Fleet/Ship Data (commands.rs)
-get_ship_list, get_equipment_list, get_air_bases
+On Windows, `ship_selector.rs` independently verifies the composition ship-selector filter/sort/page from captured pixels and joins the exact row order to intercepted COND values. Passive click/wheel invalidation and expiring confirmations prevent stale candidate badges; local version-matched references are required. See [ship-selector-cond](../SPEC/ship-selector-cond.md).
 
-### Expedition (commands.rs)
-get_expeditions → expedition::get_all_expeditions()
-check_expedition_cmd → expedition::check_expedition()
+`ApiDispatcher` accepts intercepted responses through a FIFO channel. One consumer performs screen inference, parsing, raw API persistence and `dispatch::apply` in order. Raw disk I/O remains outside the state lock, while the single consumer prevents later responses from overtaking it.
 
-### Sortie Quest (commands.rs)
-get_sortie_quests, check_sortie_quest_cmd, get_active_quest_ids
-get_map_recommendations, check_map_recommendation_cmd
+## State
 
-### Quest Progress (commands.rs)
-get_quest_progress, update_quest_progress, clear_quest_progress
+```text
+AppState
+├─ runtime: proxy port and game mute state
+├─ prefs: minimap, formation, taiha, battle info, Cond, support timers
+├─ overlay: timer/Cond data, notifications, positions and sizes
+└─ navigation: current screen, fleet and quest filters
 
-### Battle Log (commands.rs)
-get_battle_logs, clear_battle_logs
+GameStateInner
+├─ master: ships, ship types, equipment and missions
+├─ profile: owned ships/equipment, fleets and combined flag
+├─ sortie: BattleLogger, last PortSummary and retreat state
+├─ history: active quests, progress and improvement history
+├─ senka: SenkaTracker
+├─ formation_memory and event-map gauges
+├─ air_bases
+└─ optional Drive sync sender
+```
 
-### Improvement (commands.rs)
-get_improvement_list, clear_improved_history
+## Drive sync
 
-### Cache/Resource (commands.rs)
-get_cached_resource, get_map_sprite, clear_resource_cache, clear_browser_cache
+The sync engine uses one background task and an `mpsc` command channel. It polls every five minutes and handles targeted uploads, full sync and shutdown. After a download it reloads quest progress, improvement history, battle logs, senka and formation memory; senka changes are emitted immediately.
 
-### Overlay (overlay.rs)
-set_overlay_visible, dismiss_overlay, toggle_minimap, get_minimap_enabled
-move_minimap, resize_minimap, set_formation_hint_enabled, get_formation_hint_enabled
-set_taiha_alert_enabled, get_taiha_alert_enabled
-set_battle_info_enabled, get_battle_info_enabled
-show_expedition_notification, hide_expedition_notification
+## Diagnostics
 
-### Cookie/Browser (cookie.rs, commands.rs)
-save_game_cookies, clear_cookies, reset_browser_data
+Action logs and session diagnostics are enabled in regular builds. Sensitive key names come from `src/sensitive-keys.json`. Raw API capture is separately controlled and disabled by default. Windows click samples and screenshots are collected only through their explicit diagnostic paths.
 
-### Drive Sync (commands.rs)
-drive_login, drive_logout, get_drive_status, drive_force_sync
+## Tests
 
-### Raw API (commands.rs)
-set_raw_api_enabled, get_raw_api_enabled, clear_raw_api
-
-## Click / Screen Tracking (mouse_hook.rs + ui_event/)
-- `mouse_hook` (Win-only): SetWindowsHookExW(WH_MOUSE_LL) on dedicated thread,
-  emits `GameClick { x, y }` for left-clicks within game window canvas
-- `consume_clicks`: reads `AppState.current_screen`, calls `ui_event::detect_event`,
-  updates current_screen / current_fleet / current_quest_period / current_quest_category
-  on Navigate / SideMenuClick / FleetSelect / QuestFilter / QuestCategoryFilter,
-  emits `screen-changed` / `fleet-view-changed` / `quest-filters-changed` / `click-event` / `click-screenshot`
-- `ui_event::detect_event(screen, x, y) -> UiEvent`: coordinate → semantic mapping
-  per known game screen (calibrated to user's actual UI as of 2026-05-05;
-  see [docs/KNOWLEDGE/ui-regions.md](../KNOWLEDGE/ui-regions.md))
-
-## API Interceptor (api/mod.rs → process_api)
-Routing: endpoint string → ParsedApi enum, delegates to sub-modules.
-Two-tier: Category A (stateful — port, battle, fleet) + Category B (info-only — ranking, useitem).
-
-API → Screen mapping (`screen_from_api`):
-- api_port/port → Homeport
-- api_start2/getData → Unknown (game-restart reset)
-- api_req_hensei/* → FleetComposition
-- api_req_kaisou/* → Remodel
-- api_req_hokyu/charge → Resupply
-- api_req_nyukyo/{start,speedchange} → RepairDockSelect
-- api_req_kousyou/{createship,destroyship,destroyitem2,getship,…} → Factory
-- api_req_kousyou/createitem → FactoryDevelop
-- api_get_member/questlist, api_req_quest/* → QuestList
-- api_get_member/mapinfo → SortieSelectChinjufu
-
-Other key endpoints:
-- api_start2 → MasterData parse (ships, equip, missions)
-- api_port → PortData build (typed DTOs: dto::member), fleet/quest/senka emit
-- api_req_map/start → sortie start
-- api_req_sortie/battle* → api::battle module
-- api_req_battle_midnight/* → api::battle module
-- api_req_sortie/battleresult → api::battle (result, quest progress)
-- api_req_hensei/* → api::fleet (composition change)
-- api_req_quest/* → quest start/stop/list
-- api_req_kousyou/remodel_slot → improvement tracking
-- api_req_practice/* → api::battle (exercise tracking)
-- api_req_ranking/mxltvkpyuklh → ranking decryption (dto::ranking)
-- Ship slot/equip updates → api::ship module
-
-## DTOs (api/dto/)
-- battle.rs — Battle/quest/remodel response structs
-- member.rs — Typed port/slot_item/ndock API response parsing
-- ranking.rs — Ranking API entry structs for senka decryption
-- request.rs — Hensei/remodel/quest request body structs
-
-## Events (backend → frontend)
-### Game state
-port-data, fleet-updated, quest-list-updated, quest-progress-updated
-sortie-complete, sortie-update, senka-updated, kancolle-api
-proxy-ready, drive-sync-status, drive-data-updated
-quest-started, quest-stopped, air-base-updated
-
-### Click / Screen tracking
-screen-changed (payload: `"Homeport"` etc.)
-fleet-view-changed (payload: 1-4 / 5=他 / null)
-quest-filters-changed (payload: `{period, category}`)
-click-event (payload: `{ts, x, y, screen, event}`)
-click-screenshot (payload: `{ts, x, y, image: data:image/png;base64,…}`)
-
-## State (AppState)
-- proxy_port, game_muted
-- formation_hint_enabled, taiha_alert_enabled, minimap_enabled, battle_info_enabled
-- expedition_notify_visible
-- formation_hint_rect, game_zoom, minimap_position, minimap_size
-- last_battle_info
-- **current_screen** (`ui_event::Screen`) — inferred game screen
-- **current_fleet** (`Option<u32>`) — selected fleet (1-4, 5=他) on fleet-bearing screens
-- **current_quest_period** (`Option<String>`) — QuestList left filter
-- **current_quest_category** (`Option<String>`) — QuestList top filter
-
-GameState: Arc<RwLock<GameStateInner>>
-├── master: MasterData (ship/equip/mission definitions)
-├── ships: HashMap<i64, ShipInfo>
-├── slot_items: HashMap<i64, PlayerSlotItem>
-├── fleets: Vec<Fleet>
-├── profile: UserProfile (admiral name, level, exp)
-├── battle_logger: BattleLogger
-├── senka_tracker: SenkaTracker
-├── quest_progress: QuestProgressState
-└── sortie: SortieState
-
-## Action Log (action_log.rs, dev only)
-JSONL ring buffer + file output at `%LOCALAPPDATA%\com.eo.kancolle-browser\local\action_logs\actions_YYYYMMDD.jsonl`.
-Categories: `API` / `API_PARSED` / `Event` / `State` / `Command` / `Click` / `Screen` / `Fleet` / `Quest`.
-Mouse-hook clicks also save full + cropped PNG screenshots in `screenshots/` (rate-limited to 1 in flight).
-
-## Tests (api/tests.rs — 1,764L + ui_event/tests.rs)
-- API handler tests covering port parsing, fleet updates, battle processing,
-  quest progress, senka tracking, DTO deserialization
-- ui_event coordinate tests calibrated to actual user clicks (see
-  `real_session_*` tests for ground-truth assertions)
+The current Rust suite contains 262 passing tests covering parsing, ordered API dispatch, proxy listener ownership, mutation, battle sequences, quests, senka, expeditions, screen coordinates, overlays, redaction, settings and persistence.

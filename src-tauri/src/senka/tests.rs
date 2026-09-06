@@ -68,3 +68,15 @@ fn pending_exceeding_delta_resets_without_negative_entry() {
     assert_eq!(exp_entries(&t), vec![300]);
     assert_eq!(t.data.pending_battle_exp, 0);
 }
+
+#[test]
+fn reload_uses_data_downloaded_by_drive_sync() {
+    let mut t = test_tracker("reload");
+    let mut downloaded = t.data.clone();
+    downloaded.quest_bonus = 440;
+    save_senka_data(&t.path, &downloaded);
+
+    t.reload();
+
+    assert_eq!(t.data.quest_bonus, 440);
+}

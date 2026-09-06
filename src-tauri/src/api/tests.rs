@@ -1,5 +1,23 @@
 use super::*;
 
+#[tokio::test]
+async fn api_dispatcher_channel_preserves_enqueue_order() {
+    let (dispatcher, mut receiver) = ApiDispatcher::channel();
+
+    for endpoint in ["first", "second", "third"] {
+        dispatcher.enqueue(ApiWorkItem {
+            endpoint: endpoint.to_string(),
+            json: String::new(),
+            request_body: String::new(),
+        });
+    }
+
+    for expected in ["first", "second", "third"] {
+        let work = receiver.recv().await.expect("queued API work item");
+        assert_eq!(work.endpoint, expected);
+    }
+}
+
 /// Helper: load fixture from samples/ directory and extract response_body
 fn load_fixture(filename: &str) -> serde_json::Value {
     let path = format!("tests/fixtures/samples/{}", filename);

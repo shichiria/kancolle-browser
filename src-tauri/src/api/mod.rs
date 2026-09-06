@@ -16,6 +16,7 @@ mod ship;
 #[cfg(test)]
 mod tests;
 use tauri::{AppHandle, Manager};
+use tokio::sync::mpsc;
 
 use models::GameState;
 
@@ -37,65 +38,97 @@ pub(super) fn notify_sync(state: &models::GameStateInner, paths: Vec<&str>) {
     }
 }
 
-/// Process intercepted KanColle API data.
-/// All state updates happen in a SINGLE async task to guarantee ordering.
+struct ApiWorkItem {
+    endpoint: String,
+    json: String,
+    request_body: String,
+}
+
+/// FIFO entry point for intercepted API responses.
+///
+/// A single consumer performs parsing, raw-file writes, and state updates so a
+/// slow disk write cannot let a later response overtake an earlier one.
+pub(crate) struct ApiDispatcher {
+    sender: mpsc::UnboundedSender<ApiWorkItem>,
+}
+
+impl ApiDispatcher {
+    fn channel() -> (Self, mpsc::UnboundedReceiver<ApiWorkItem>) {
+        let (sender, receiver) = mpsc::unbounded_channel();
+        (Self { sender }, receiver)
+    }
+
+    pub(crate) fn start(app: AppHandle, game_state: GameState) -> Self {
+        let (dispatcher, mut receiver) = Self::channel();
+        let inner = game_state.inner;
+
+        tauri::async_runtime::spawn(async move {
+            while let Some(work) = receiver.recv().await {
+                // Navigation and game-state changes are processed in the same
+                // order in which intercepted responses entered the queue.
+                screen::update_from_api(&app, &work.endpoint);
+                let parsed = parse::parse(&work.endpoint, &work.json, &work.request_body);
+
+                // Briefly lock to allocate filename + sequence number (no I/O).
+                let raw_info = {
+                    let mut state = inner.write().await;
+                    state
+                        .sortie
+                        .battle_logger
+                        .allocate_raw_api_filename(&work.endpoint)
+                };
+
+                // Write the raw API dump outside the state lock. The single
+                // consumer still prevents subsequent responses from passing it.
+                let raw_filename = if let Some((dir, filename)) = raw_info {
+                    if crate::battle_log::save_raw_api_to_disk(
+                        &dir,
+                        &filename,
+                        &work.endpoint,
+                        &work.request_body,
+                        &work.json,
+                    ) {
+                        Some(filename)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+
+                let mut state = inner.write().await;
+
+                if let (Some(filename), Some(tx)) = (&raw_filename, &state.sync_notifier) {
+                    let path = format!("raw_api/{}", filename);
+                    let _ = tx.try_send(crate::drive_sync::SyncCommand::UploadChanged(vec![path]));
+                }
+
+                dispatch::apply(&mut state, parsed, &work.endpoint, &work.request_body, &app);
+            }
+
+            log::error!("API dispatcher stopped because all senders were dropped");
+        });
+
+        dispatcher
+    }
+
+    fn enqueue(&self, work: ApiWorkItem) {
+        if self.sender.send(work).is_err() {
+            log::error!("Failed to enqueue intercepted API response");
+        }
+    }
+}
+
+/// Queue intercepted KanColle API data for ordered processing.
 pub fn process_api(app_handle: &AppHandle, endpoint: &str, json_str: &str, request_body: &str) {
     // Raw endpoint traces are high-volume; semantic Command/Event/State action
     // logs remain available in release builds.
     #[cfg(debug_assertions)]
     crate::action_log::log("API", endpoint, &format!("body_len={}", json_str.len()));
 
-    // Update the tracked screen state from this API endpoint, if known.
-    screen::update_from_api(app_handle, endpoint);
-
-    let game_state = app_handle.state::<GameState>();
-
-    // Parse data on the calling thread (sync) to avoid cloning large json_str
-    let parsed = parse::parse(endpoint, json_str, request_body);
-
-    // Single async task: raw save + state update (guarantees ordering)
-    let inner = game_state.inner.clone();
-    let endpoint = endpoint.to_string();
-    let request_body = request_body.to_string();
-    let json_str = json_str.to_string();
-    let app = app_handle.clone();
-
-    tauri::async_runtime::spawn(async move {
-        // Step 1: Briefly lock to allocate filename + seq number (no I/O)
-        let raw_info = {
-            let mut state = inner.write().await;
-            state
-                .sortie
-                .battle_logger
-                .allocate_raw_api_filename(&endpoint)
-        };
-
-        // Step 2: Write raw API dump to disk OUTSIDE the lock
-        let raw_filename = if let Some((dir, filename)) = raw_info {
-            if crate::battle_log::save_raw_api_to_disk(
-                &dir,
-                &filename,
-                &endpoint,
-                &request_body,
-                &json_str,
-            ) {
-                Some(filename)
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-
-        // Step 3: Re-acquire lock for state updates
-        let mut state = inner.write().await;
-
-        // Notify sync engine about new raw API file
-        if let (Some(filename), Some(tx)) = (&raw_filename, &state.sync_notifier) {
-            let path = format!("raw_api/{}", filename);
-            let _ = tx.try_send(crate::drive_sync::SyncCommand::UploadChanged(vec![path]));
-        }
-
-        dispatch::apply(&mut state, parsed, &endpoint, &request_body, &app);
+    app_handle.state::<ApiDispatcher>().enqueue(ApiWorkItem {
+        endpoint: endpoint.to_string(),
+        json: json_str.to_string(),
+        request_body: request_body.to_string(),
     });
 }

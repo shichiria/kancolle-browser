@@ -335,10 +335,6 @@
             + '<button id="kc-mute">\u{1f50a}</button>'
             + '<button id="kc-reload" title="ゲームをリロード">\u{21bb} リロード</button>'
             + '<button id="kc-screenshot" title="ゲーム画面をPNG保存">\u{1f4f7} 撮影</button>'
-            + '<button id="kc-formation" title="\u{9663}\u{5F62}\u{8A18}\u{61B6}">\u{1F3AF} \u{9663}\u{5F62}</button>'
-            + '<button id="kc-taiha" title="\u{5927}\u{7834}\u{8B66}\u{544A}">\u{26A0} \u{5927}\u{7834}</button>'
-            + '<button id="kc-minimap" title="\u{30DF}\u{30CB}\u{30DE}\u{30C3}\u{30D7}">\u{1F5FA} MAP</button>'
-            + '<button id="kc-battle-info" title="\u{6226}\u{95D8}\u{60C5}\u{5831}">\u{2694} \u{6226}\u{95D8}</button>'
             + '<button id="kc-quest" title="\u{4EFB}\u{52D9}\u{30A6}\u{30A3}\u{30F3}\u{30C9}\u{30A6}">\u{1F4DC} \u{4EFB}\u{52D9}</button>'
             + '<button id="kc-kantai" title="\u{8266}\u{968A}\u{30D1}\u{30CD}\u{30EB}">\u{2693} \u{8266}\u{968A}</button>'
             + '<button id="kc-improve" title="\u{6539}\u{4FEE}\u{30A6}\u{30A3}\u{30F3}\u{30C9}\u{30A6}">\u{1F527} \u{6539}\u{4FEE}</button>'
@@ -451,75 +447,6 @@
                         screenshotBtn.disabled = false;
                     }, 1500);
                 });
-        });
-
-        // Formation hint toggle
-        var fmtEnabled = true;
-        var fmtBtn = document.getElementById('kc-formation');
-        if (window.__TAURI_INTERNALS__) {
-            window.__TAURI_INTERNALS__.invoke('get_formation_hint_enabled').then(function(e) {
-                fmtEnabled = !!e;
-                fmtBtn.className = fmtEnabled ? '' : 'muted';
-                fmtBtn.title = fmtEnabled ? '\u{9663}\u{5F62}\u{8A18}\u{61B6} ON' : '\u{9663}\u{5F62}\u{8A18}\u{61B6} OFF';
-            }).catch(function() {});
-        }
-        fmtBtn.addEventListener('click', function() {
-            fmtEnabled = !fmtEnabled;
-            this.className = fmtEnabled ? '' : 'muted';
-            this.title = fmtEnabled ? '\u{9663}\u{5F62}\u{8A18}\u{61B6} ON' : '\u{9663}\u{5F62}\u{8A18}\u{61B6} OFF';
-            window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke('set_formation_hint_enabled', { enabled: fmtEnabled });
-        });
-
-        // Taiha alert toggle
-        var taihaEnabled = true;
-        var taihaBtn = document.getElementById('kc-taiha');
-        if (window.__TAURI_INTERNALS__) {
-            window.__TAURI_INTERNALS__.invoke('get_taiha_alert_enabled').then(function(e) {
-                taihaEnabled = !!e;
-                taihaBtn.className = taihaEnabled ? '' : 'muted';
-                taihaBtn.title = taihaEnabled ? '\u{5927}\u{7834}\u{8B66}\u{544A} ON' : '\u{5927}\u{7834}\u{8B66}\u{544A} OFF';
-            }).catch(function() {});
-        }
-        taihaBtn.addEventListener('click', function() {
-            taihaEnabled = !taihaEnabled;
-            this.className = taihaEnabled ? '' : 'muted';
-            this.title = taihaEnabled ? '\u{5927}\u{7834}\u{8B66}\u{544A} ON' : '\u{5927}\u{7834}\u{8B66}\u{544A} OFF';
-            window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke('set_taiha_alert_enabled', { enabled: taihaEnabled });
-        });
-
-        // Battle info toggle
-        var battleInfoEnabled = true;
-        var battleInfoBtn = document.getElementById('kc-battle-info');
-        if (window.__TAURI_INTERNALS__) {
-            window.__TAURI_INTERNALS__.invoke('get_battle_info_enabled').then(function(e) {
-                battleInfoEnabled = !!e;
-                battleInfoBtn.className = battleInfoEnabled ? '' : 'muted';
-                battleInfoBtn.title = battleInfoEnabled ? '\u{6226}\u{95D8}\u{60C5}\u{5831} ON' : '\u{6226}\u{95D8}\u{60C5}\u{5831} OFF';
-            }).catch(function() {});
-        }
-        battleInfoBtn.addEventListener('click', function() {
-            battleInfoEnabled = !battleInfoEnabled;
-            this.className = battleInfoEnabled ? '' : 'muted';
-            this.title = battleInfoEnabled ? '\u{6226}\u{95D8}\u{60C5}\u{5831} ON' : '\u{6226}\u{95D8}\u{60C5}\u{5831} OFF';
-            window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke('set_battle_info_enabled', { enabled: battleInfoEnabled });
-        });
-
-        // Minimap toggle
-        var minimapEnabled = true;
-        var minimapBtn = document.getElementById('kc-minimap');
-        if (window.__TAURI_INTERNALS__) {
-            window.__TAURI_INTERNALS__.invoke('get_minimap_enabled').then(function(e) {
-                minimapEnabled = !!e;
-                minimapBtn.className = minimapEnabled ? '' : 'muted';
-            }).catch(function() {});
-        }
-        minimapBtn.addEventListener('click', function() {
-            if (window.__TAURI_INTERNALS__) {
-                window.__TAURI_INTERNALS__.invoke('toggle_minimap').then(function(enabled) {
-                    minimapEnabled = enabled;
-                    minimapBtn.className = minimapEnabled ? '' : 'muted';
-                }).catch(function() {});
-            }
         });
 
         // Management panel toggle (show/hide React SPA window)

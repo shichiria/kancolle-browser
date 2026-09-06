@@ -18,7 +18,7 @@
 - **装備改修トラッカー** — 曜日別の改修可否カレンダーと改修履歴、消費装備表示
 - **艦娘・装備一覧** — フィルタ付きの艦娘リストと装備リスト
 - **Google Drive 同期** — 任務進捗・改修履歴・戦闘ログ・戦果データのクラウドバックアップ（任意）
-- **クロスプラットフォーム** — macOS（WKWebView + プロキシ）/ Windows（WebView2 + ネイティブAPI傍受）
+- **クロスプラットフォーム** — macOS（WKWebView）/ Windows（WebView2）。どちらもローカルMITMプロキシで艦これAPIを取得
 
 ## 基本方針（特徴）
 - デフォルトで使いやすくする
@@ -151,8 +151,10 @@ src-tauri/data/         # 静的ゲームデータ
 
 ### API 傍受方式
 
-- **macOS**: [hudsucker](https://github.com/omjadas/hudsucker) によるMITMプロキシ（ポート19080、CA証明書を自動インストール）
-- **Windows**: WebView2 のネイティブAPI傍受（プロキシ不要）
+- **macOS**: WKWebView の `proxy_url` に [ideamans-hudsucker](https://github.com/ideamans/hudsucker) のローカルMITMプロキシを指定
+- **Windows**: WebView2 の起動引数にローカルMITMプロキシを指定。DMM系ドメインは直接接続し、`kancolle-server.com` の通信を傍受
+
+プロキシは通常 `127.0.0.1:19080` を使用し、競合時はOSが割り当てた空きポートへフォールバックします。
 
 
 ## 免責事項

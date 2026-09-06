@@ -63,7 +63,7 @@ HTTP/1.1の接続単位で `SocketAddr` をキーとし、`(URI, リクエスト
 | プラットフォーム | 方式 | 詳細 |
 |---|---|---|
 | macOS | WKWebView + `proxy_url` | Tauri WebviewBuilder の `proxy_url()` で hudsucker プロキシを指定 |
-| Windows | WebView2 + `proxy_url` | 同上。WebView2もTauriの `proxy_url()` を使用 |
+| Windows | WebView2 + browser arguments | `--proxy-server` とDMM系ドメインの `--proxy-bypass-list` を同時に指定 |
 
 `game_window/windows.rs` は WebView2 の browser args、`game_window/macos.rs` は
 `WebviewBuilder::proxy_url()` で同一の hudsucker プロキシに接続する。

@@ -561,6 +561,17 @@ async fn reload_game_state(app: &AppHandle) {
 
     // Reload battle logs from disk
     state.sortie.battle_logger.reload_from_disk();
+
+    // Reload senka and formation data as well. Leaving either value cached
+    // would allow the next local update to overwrite the downloaded file.
+    state.senka.reload();
+    let senka_summary = state.senka.summary();
+    let formation_path = state.formation_memory_path.clone();
+    state.formation_memory = crate::api::formation::load_memory(&formation_path);
+    info!("Sync reload: senka and formation memory");
+    drop(state);
+
+    let _ = app.emit(crate::events::SENKA_UPDATED, &senka_summary);
 }
 
 /// Update a manifest entry after a sync operation.

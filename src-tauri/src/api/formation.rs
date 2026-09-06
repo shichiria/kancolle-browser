@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use tauri::{AppHandle, Manager};
 
-pub(super) fn load_memory(path: &Path) -> HashMap<String, i32> {
+pub(crate) fn load_memory(path: &Path) -> HashMap<String, i32> {
     match std::fs::read_to_string(path) {
         Ok(contents) => serde_json::from_str(&contents).unwrap_or_default(),
         Err(_) => HashMap::new(),
