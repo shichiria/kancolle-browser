@@ -6,6 +6,29 @@
 
 use serde::Serialize;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum ShipFilter {
+    All,
+    Battleship,
+    Carrier,
+    HeavyCruiser,
+    LightCruiser,
+    Destroyer,
+    CoastDefense,
+    Submarine,
+    Auxiliary,
+    Operation,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum ShipPageAction {
+    First,
+    Previous,
+    Number(u32),
+    Next,
+    Last,
+}
+
 /// Known game screens.
 // GetScreen intentionally ends with "Screen" — it names the in-game "GET画面".
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
@@ -17,6 +40,8 @@ pub enum Screen {
     Homeport,
     /// 出撃メニュー — sortie/exercise/expedition mode selection
     SortieMenu,
+    /// 演習 — opponent selection
+    PracticeOpponentSelect,
     /// 海域選択 — area not yet classified
     SortieSelect,
     /// 海域選択 — 鎮守府海域 (area 1)
@@ -45,10 +70,26 @@ pub enum Screen {
     AirBaseSupply3,
     /// 出撃中 — map advance and battle screens
     SortieInProgress,
+    /// 出撃 - 艦隊選択
+    SortieFleetSelect,
+    /// 陣形選択
+    FormationSelection,
+    /// 夜戦選択
+    NightBattlePrompt,
+    /// 進撃・撤退
+    AdvanceRetreat,
+    /// 戦果報告
+    BattleResult,
     /// 遠征選択 — expedition list with area tabs
     ExpeditionSelect,
+    /// 遠征帰投通知
+    ExpeditionReturn,
+    /// 遠征結果・報酬
+    ExpeditionResult,
     /// 編成 — fleet composition (6 ship slots)
     FleetComposition,
+    /// 編成 - 編成展開
+    FleetPresetDeployment,
     /// 編成 - 艦船選択 — ship selection list
     ShipSelection,
     /// 編成 - 変更確認 — ship change confirmation
@@ -60,12 +101,20 @@ pub enum Screen {
     /// Shares the fleet-tab area with 編成 (x≈70-170, y≈120-140) but has a
     /// distinct ship-list / equipment layout.
     Remodel,
+    /// 改装 - 装備展開
+    RemodelEquipmentDeployment,
+    /// 改装 - 装備記録
+    RemodelEquipmentRecord,
     /// 改装 - 装備選択 — equipment candidate list
     RemodelEquipmentSelect,
     /// 改装 - 装備種別選択 — equipment-type drop-down
     RemodelEquipmentFilter,
     /// 改装 - 装備変更確認 — before/after equipment confirmation
     RemodelEquipmentConfirm,
+    /// 改装 - 近代化改修
+    RemodelModernization,
+    /// 改装 - 近代化改修の素材艦選択
+    RemodelModernizationMaterialSelect,
     /// 補給 — resupply screen
     Resupply,
     /// 入渠 - ドック選択 — repair dock selection
@@ -138,12 +187,26 @@ pub const INITIAL_SCREEN: Screen = Screen::GameStart;
 pub enum UiEvent {
     /// Enter the port from the GAME START screen
     StartGame,
+    /// Return to the homeport through the common top-left button
+    ReturnHomeport,
     /// Navigate from homeport to another screen
     Navigate { target: String },
     /// Select sortie mode (出撃/演習/遠征)
     SelectMode { mode: String },
     /// Switch the sortie map-selection area
     SortieAreaSelect { area: String },
+    /// Select one of the visible sortie map cards
+    SortieMapSelect { slot: u32 },
+    /// Open or close the Extra Operation page
+    SortieExtraOperation { open: bool },
+    /// Confirm the selected sortie map
+    SortieMapDecide,
+    /// Return from sortie fleet selection to map selection
+    SortieFleetBack,
+    /// Start a sortie with the selected fleet
+    SortieStart,
+    /// Advance a full-screen result/notice surface
+    AdvanceScreen,
     /// Open the event-map air-base organization/supply panel
     OpenAirBaseSupply,
     /// Switch the selected base in the air-base organization/supply panel
@@ -154,12 +217,30 @@ pub enum UiEvent {
     ExpeditionSelect { row: u32 },
     /// Start or recall expedition
     ExpeditionAction { action: String },
+    /// Scroll the expedition list down
+    ExpeditionScrollDown,
     /// Select fleet tab (1-4)
     FleetSelect { fleet: u32 },
+    /// Open fleet preset deployment
+    FleetPresetOpen,
+    /// Select or apply a fleet preset row
+    FleetPresetAction { action: String, row: u32 },
+    /// Navigate inside fleet preset deployment
+    FleetPresetNavigate { action: String },
     /// Select a ship in the remodel screen's left list
     RemodelShipSelect { row: u32 },
     /// Open one of the selected ship's equipment slots
     RemodelEquipmentSlot { slot: u32 },
+    /// Open equipment preset deployment or recording
+    RemodelPresetOpen { mode: String },
+    /// Select or apply an equipment preset column
+    RemodelPresetAction {
+        mode: String,
+        action: String,
+        column: u32,
+    },
+    /// Close an equipment preset dialog
+    RemodelPresetDone,
     /// Open the equipment-type filter
     RemodelEquipmentFilterOpen,
     /// Select an equipment type from the open filter
@@ -168,26 +249,36 @@ pub enum UiEvent {
     RemodelEquipmentSelect { row: u32 },
     /// Confirm an equipment change
     RemodelEquipmentChangeConfirm,
+    /// Open a modernization material slot
+    RemodelModernizationMaterialOpen { slot: u32 },
+    /// Select a material ship from the list
+    RemodelModernizationMaterialSelect { row: u32 },
+    /// Cancel or execute modernization
+    RemodelModernizationAction { action: String },
     /// Start changing a ship in a fleet slot
     FleetChangeStart { slot: u32 },
     /// View ship detail in a fleet slot
     ShipDetail { slot: u32 },
     /// Change ship type filter in ship selection
-    ShipFilterChange,
+    ShipFilterChange { filter: ShipFilter },
     /// Select a ship from the list
     ShipSelect { row: u32 },
     /// Change sort order in ship list
     ShipSort,
     /// Navigate ship list page
-    ShipListPage { page: u32 },
+    ShipListPage { action: ShipPageAction },
     /// Confirm ship change
     FleetChangeConfirm,
     /// Select fleet tab in resupply screen
     SupplyFleetSelect { fleet: u32 },
+    /// Toggle all ships in resupply
+    SupplySelectAll,
     /// Toggle ship selection in resupply
     SupplyShipToggle { row: u32 },
     /// Execute resupply
     SupplyExecute,
+    /// Execute aircraft-only or whole-fleet resupply
+    SupplyAuxiliaryAction { action: String },
     /// Select a repair dock
     RepairDockSelect { dock: u32 },
     /// Select a ship for repair
@@ -261,6 +352,14 @@ impl HitRegion {
 
 /// Detect a UI event from the current screen and click coordinates.
 pub fn detect_event(screen: Screen, x: i32, y: i32) -> UiEvent {
+    if !(0..=1200).contains(&x) || !(0..=720).contains(&y) {
+        return UiEvent::UnknownClick { x, y };
+    }
+
+    if has_homeport_button(screen) && HitRegion::new(0, 0, 170, 180).contains(x, y) {
+        return UiEvent::ReturnHomeport;
+    }
+
     // Check common regions first. Item/furniture screens have a different
     // left-side menu, while the start screen has neither menu.
     if has_standard_side_menu(screen) {
@@ -270,7 +369,15 @@ pub fn detect_event(screen: Screen, x: i32, y: i32) -> UiEvent {
     }
     if !matches!(
         screen,
-        Screen::GameStart | Screen::SortieInProgress | Screen::FurnitureChange
+        Screen::GameStart
+            | Screen::SortieInProgress
+            | Screen::FormationSelection
+            | Screen::NightBattlePrompt
+            | Screen::AdvanceRetreat
+            | Screen::BattleResult
+            | Screen::FurnitureChange
+            | Screen::ExpeditionReturn
+            | Screen::ExpeditionResult
     ) {
         if let Some(event) = check_top_menu(x, y) {
             return event;
@@ -281,17 +388,25 @@ pub fn detect_event(screen: Screen, x: i32, y: i32) -> UiEvent {
         Screen::GameStart => detect_game_start(x, y),
         Screen::Homeport => detect_homeport(x, y),
         Screen::SortieMenu => detect_sortie_menu(x, y),
+        Screen::PracticeOpponentSelect => UiEvent::UnknownClick { x, y },
         screen if screen.is_sortie_select() => detect_sortie_select(screen, x, y),
         screen if screen.is_air_base_supply() => detect_air_base_supply(x, y),
+        Screen::SortieFleetSelect => detect_sortie_fleet_select(x, y),
+        Screen::ExpeditionReturn | Screen::ExpeditionResult => UiEvent::AdvanceScreen,
         Screen::ExpeditionSelect => detect_expedition_select(x, y),
         Screen::FleetComposition => detect_fleet_composition(x, y),
+        Screen::FleetPresetDeployment => detect_fleet_preset_deployment(x, y),
         Screen::ShipSelection => detect_ship_selection(x, y),
         Screen::ShipChangeConfirm => detect_ship_change_confirm(x, y),
         Screen::ExpeditionFleetSelect => detect_expedition_fleet_select(x, y),
         Screen::Remodel => detect_remodel(x, y),
+        Screen::RemodelEquipmentDeployment => detect_remodel_preset(x, y, "展開"),
+        Screen::RemodelEquipmentRecord => detect_remodel_preset(x, y, "記録"),
         Screen::RemodelEquipmentSelect => detect_remodel_equipment_select(x, y),
         Screen::RemodelEquipmentFilter => detect_remodel_equipment_filter(x, y),
         Screen::RemodelEquipmentConfirm => detect_remodel_equipment_confirm(x, y),
+        Screen::RemodelModernization => detect_remodel_modernization(x, y),
+        Screen::RemodelModernizationMaterialSelect => detect_remodel_modernization_material(x, y),
         Screen::Resupply => detect_resupply(x, y),
         Screen::RepairDockSelect => detect_repair_dock(x, y),
         Screen::Factory => detect_factory(x, y),
@@ -317,15 +432,23 @@ fn has_standard_side_menu(screen: Screen) -> bool {
         || screen.is_air_base_supply()
         || matches!(
             screen,
-            Screen::ExpeditionSelect
+            Screen::Homeport
+                | Screen::PracticeOpponentSelect
+                | Screen::ExpeditionSelect
                 | Screen::ExpeditionFleetSelect
+                | Screen::SortieFleetSelect
                 | Screen::FleetComposition
+                | Screen::FleetPresetDeployment
                 | Screen::ShipSelection
                 | Screen::ShipChangeConfirm
                 | Screen::Remodel
+                | Screen::RemodelEquipmentDeployment
+                | Screen::RemodelEquipmentRecord
                 | Screen::RemodelEquipmentSelect
                 | Screen::RemodelEquipmentFilter
                 | Screen::RemodelEquipmentConfirm
+                | Screen::RemodelModernization
+                | Screen::RemodelModernizationMaterialSelect
                 | Screen::Resupply
                 | Screen::RepairDockSelect
                 | Screen::RepairShipSelect
@@ -333,6 +456,28 @@ fn has_standard_side_menu(screen: Screen) -> bool {
                 | Screen::FactoryDevelop
                 | Screen::Unknown
         )
+}
+
+fn has_homeport_button(screen: Screen) -> bool {
+    !matches!(
+        screen,
+        Screen::GameStart
+            | Screen::Homeport
+            | Screen::Unknown
+            | Screen::AirBaseSupply
+            | Screen::AirBaseSupply1
+            | Screen::AirBaseSupply2
+            | Screen::AirBaseSupply3
+            | Screen::SortieInProgress
+            | Screen::FormationSelection
+            | Screen::NightBattlePrompt
+            | Screen::AdvanceRetreat
+            | Screen::BattleResult
+            | Screen::FurnitureChange
+            | Screen::GetScreen
+            | Screen::ExpeditionReturn
+            | Screen::ExpeditionResult
+    )
 }
 
 fn check_side_menu(x: i32, y: i32) -> Option<UiEvent> {
@@ -394,25 +539,20 @@ fn detect_game_start(x: i32, y: i32) -> UiEvent {
 }
 
 fn detect_homeport(x: i32, y: i32) -> UiEvent {
-    // Coordinates calibrated from observed clicks (2026-05-05):
-    //   編成 (258, 249) — user-confirmed
-    //   改装 (493, 358) — preceded api_req_kaisou/can_preset_slot_select
-    //   入渠 (199, 558) — preceded api_get_member/ndock
-    //   工廠 (394, 590) — preceded api_get_member/preset_dev_items
-    // The previously documented coords (top-of-canvas) were way off — actual
-    // buttons are 100-200px lower than ui-regions.md states.
-    let target = if HitRegion::new(200, 200, 320, 300).contains(x, y) {
+    // Full interactive ornaments, calibrated from a 1206x724 live snapshot
+    // and normalized to the canonical 1200x720 canvas.
+    let target = if HitRegion::new(225, 128, 365, 285).contains(x, y) {
         "編成"
-    } else if HitRegion::new(100, 320, 220, 440).contains(x, y) {
+    } else if HitRegion::new(42, 258, 195, 423).contains(x, y) {
         "補給"
-    } else if HitRegion::new(430, 300, 560, 420).contains(x, y) {
+    } else if HitRegion::new(402, 257, 545, 431).contains(x, y) {
         "改装"
-    } else if HitRegion::new(250, 380, 410, 510).contains(x, y) {
-        "出撃"
-    } else if HitRegion::new(130, 510, 280, 620).contains(x, y) {
+    } else if HitRegion::new(91, 472, 267, 635).contains(x, y) {
         "入渠"
-    } else if HitRegion::new(320, 530, 470, 650).contains(x, y) {
+    } else if HitRegion::new(333, 470, 491, 638).contains(x, y) {
         "工廠"
+    } else if HitRegion::new(170, 287, 418, 505).contains(x, y) {
+        "出撃"
     } else {
         return UiEvent::UnknownClick { x, y };
     };
@@ -427,27 +567,50 @@ fn detect_sortie_select(screen: Screen, x: i32, y: i32) -> UiEvent {
     // Calibrated from the user's 2026-07-28 samples.
     if (630..=710).contains(&y) {
         let area = if (180..270).contains(&x) {
-            "鎮守府海域"
+            Some("鎮守府海域")
         } else if (270..376).contains(&x) {
-            "南西諸島海域"
+            Some("南西諸島海域")
         } else if (376..471).contains(&x) {
-            "北方海域"
+            Some("北方海域")
         } else if (471..566).contains(&x) {
-            "南西海域"
+            Some("南西海域")
         } else if (566..661).contains(&x) {
-            "西方海域"
+            Some("西方海域")
         } else if (661..756).contains(&x) {
-            "南方海域"
+            Some("南方海域")
         } else if (756..856).contains(&x) {
-            "中部海域"
+            Some("中部海域")
         } else if (1060..=1190).contains(&x) {
-            "期間限定海域"
+            Some("期間限定海域")
         } else {
-            return UiEvent::UnknownClick { x, y };
+            None
         };
-        return UiEvent::SortieAreaSelect {
-            area: area.to_string(),
-        };
+        if let Some(area) = area {
+            return UiEvent::SortieAreaSelect {
+                area: area.to_string(),
+            };
+        }
+    }
+
+    // Map cards and Extra Operation controls are client-side and must be
+    // tracked from their full visible bounds.
+    if HitRegion::new(180, 170, 480, 355).contains(x, y) {
+        return UiEvent::SortieMapSelect { slot: 1 };
+    }
+    if HitRegion::new(480, 170, 780, 355).contains(x, y) {
+        return UiEvent::SortieMapSelect { slot: 2 };
+    }
+    if HitRegion::new(180, 355, 480, 540).contains(x, y) {
+        return UiEvent::SortieMapSelect { slot: 3 };
+    }
+    if HitRegion::new(480, 355, 780, 540).contains(x, y) {
+        return UiEvent::SortieMapSelect { slot: 4 };
+    }
+    if HitRegion::new(780, 275, 875, 470).contains(x, y) {
+        return UiEvent::SortieExtraOperation { open: true };
+    }
+    if HitRegion::new(930, 620, 1180, 710).contains(x, y) {
+        return UiEvent::SortieMapDecide;
     }
 
     // Event-map 「基地航空隊」 button at the lower left. This must be checked
@@ -473,6 +636,30 @@ fn detect_sortie_select(screen: Screen, x: i32, y: i32) -> UiEvent {
     } else {
         UiEvent::UnknownClick { x, y }
     }
+}
+
+fn detect_sortie_fleet_select(x: i32, y: i32) -> UiEvent {
+    if HitRegion::new(365, 400, 490, 570).contains(x, y) {
+        return UiEvent::SortieFleetBack;
+    }
+    if (145..=205).contains(&y) {
+        let fleet = if (505..555).contains(&x) {
+            1
+        } else if (555..610).contains(&x) {
+            2
+        } else if (610..660).contains(&x) {
+            3
+        } else if (660..=715).contains(&x) {
+            4
+        } else {
+            return UiEvent::UnknownClick { x, y };
+        };
+        return UiEvent::FleetSelect { fleet };
+    }
+    if HitRegion::new(800, 640, 1105, 710).contains(x, y) {
+        return UiEvent::SortieStart;
+    }
+    UiEvent::UnknownClick { x, y }
 }
 
 fn detect_air_base_supply(x: i32, y: i32) -> UiEvent {
@@ -529,21 +716,21 @@ fn detect_expedition_select(x: i32, y: i32) -> UiEvent {
         }
     }
 
-    // Area tabs at bottom (y≈695-720, x≈170-620)
-    if y >= 690 && x < 700 {
-        let area = if (170..250).contains(&x) {
+    // Full visible area tabs from the native snapshot.
+    if (625..=720).contains(&y) && x < 700 {
+        let area = if (180..247).contains(&x) {
             "鎮守府海域"
-        } else if (250..320).contains(&x) {
+        } else if (247..305).contains(&x) {
             "南西諸島海域"
-        } else if (320..380).contains(&x) {
+        } else if (305..363).contains(&x) {
             "北方海域"
-        } else if (380..440).contains(&x) {
+        } else if (363..423).contains(&x) {
+            "南西海域"
+        } else if (423..482).contains(&x) {
             "西方海域"
-        } else if (440..510).contains(&x) {
+        } else if (482..541).contains(&x) {
             "南方海域"
-        } else if (510..560).contains(&x) {
-            "トラック泊地沖"
-        } else if (560..620).contains(&x) {
+        } else if (541..=602).contains(&x) {
             "中部海域"
         } else {
             return UiEvent::UnknownClick { x, y };
@@ -553,9 +740,13 @@ fn detect_expedition_select(x: i32, y: i32) -> UiEvent {
         };
     }
 
-    // Expedition list rows (y≈170..530, 8 rows, ~45px each)
-    if (100..=850).contains(&x) && (170..=530).contains(&y) {
-        let row = ((y - 170) / 45) as u32 + 1;
+    if HitRegion::new(420, 610, 500, 660).contains(x, y) {
+        return UiEvent::ExpeditionScrollDown;
+    }
+
+    // Only the visible mission-name segment is interactive in the reference UI.
+    if (170..=390).contains(&x) && (248..=610).contains(&y) {
+        let row = ((y - 248) / 45) as u32 + 1;
         return UiEvent::ExpeditionSelect { row: row.min(8) };
     }
 
@@ -563,23 +754,17 @@ fn detect_expedition_select(x: i32, y: i32) -> UiEvent {
 }
 
 fn detect_expedition_fleet_select(x: i32, y: i32) -> UiEvent {
-    // 遠征-艦隊選択 has only 3 tabs (第2/第3/第4) — 第1 is the main fleet
-    // and cannot be sent on expeditions, so it isn't shown as a tab.
-    // Calibrated from user clicks 2026-05-06:
-    //   第2 cluster: 495, 544, 590
-    //   第3 cluster: 633, 639, 642
-    //   第4 cluster: 689, 693
-    if (175..=225).contains(&y) {
-        if (480..615).contains(&x) {
+    // 第1艦隊 is visible but disabled for expeditions.
+    if (145..=205).contains(&y) {
+        if (555..610).contains(&x) {
             return UiEvent::FleetSelect { fleet: 2 };
-        } else if (615..665).contains(&x) {
+        } else if (610..660).contains(&x) {
             return UiEvent::FleetSelect { fleet: 3 };
-        } else if (665..720).contains(&x) {
+        } else if (660..=715).contains(&x) {
             return UiEvent::FleetSelect { fleet: 4 };
         }
     }
-    // 「遠征開始！」ボタン (right-bottom of fleet-select sub-screen)
-    if (950..=1160).contains(&x) && (700..=720).contains(&y) {
+    if HitRegion::new(800, 640, 1050, 705).contains(x, y) {
         return UiEvent::ExpeditionAction {
             action: "遠征開始".to_string(),
         };
@@ -588,163 +773,215 @@ fn detect_expedition_fleet_select(x: i32, y: i32) -> UiEvent {
 }
 
 fn detect_fleet_composition(x: i32, y: i32) -> UiEvent {
-    // Fleet tabs — calibrated from user clicks (2026-05-05):
-    //   第2 (244, 208), 第3 (291, 202), 第4 (336, 204).
-    // Tab spacing ≈ 47px starting around x=197 for 第1.
-    if (180..=235).contains(&y) {
-        if (170..220).contains(&x) {
+    if HitRegion::new(545, 145, 700, 205).contains(x, y) {
+        return UiEvent::FleetPresetAction {
+            action: "全解除".to_string(),
+            row: 0,
+        };
+    }
+    if HitRegion::new(55, 560, 160, 615).contains(x, y) {
+        return UiEvent::FleetPresetOpen;
+    }
+    if (145..=205).contains(&y) {
+        if (174..219).contains(&x) {
             return UiEvent::FleetSelect { fleet: 1 };
-        } else if (220..270).contains(&x) {
+        } else if (219..263).contains(&x) {
             return UiEvent::FleetSelect { fleet: 2 };
-        } else if (270..315).contains(&x) {
+        } else if (263..307).contains(&x) {
             return UiEvent::FleetSelect { fleet: 3 };
-        } else if (315..365).contains(&x) {
+        } else if (307..=351).contains(&x) {
             return UiEvent::FleetSelect { fleet: 4 };
         }
     }
 
-    // Ship slots: 2 columns x 3 rows
-    // Left: x≈80-530, Right: x≈540-1000
-    // Row1: y≈160-290, Row2: y≈300-430, Row3: y≈440-570
-    let col = if (80..=530).contains(&x) {
-        Some(0)
-    } else if (540..=1000).contains(&x) {
-        Some(1)
-    } else {
-        None
-    };
-    let row = if (160..=290).contains(&y) {
-        Some(0)
-    } else if (300..=430).contains(&y) {
-        Some(1)
-    } else if (440..=570).contains(&y) {
-        Some(2)
-    } else {
-        None
-    };
-
-    if let (Some(c), Some(r)) = (col, row) {
-        let slot = (r * 2 + c) as u32 + 1;
-        // Distinguish detail vs change button by x position within the slot
-        // "変更" button is on the right side of each slot
-        let is_right_half = (c == 0 && x > 400) || (c == 1 && x > 870);
-        if is_right_half {
-            return UiEvent::FleetChangeStart { slot };
+    let row = [(285, 350), (445, 515), (615, 690)]
+        .iter()
+        .position(|(min, max)| (*min..=*max).contains(&y));
+    if let Some(row) = row {
+        let (slot, detail, change) = if x <= 675 {
+            (row as u32 * 2 + 1, 420..=550, 550..=675)
         } else {
-            return UiEvent::ShipDetail { slot };
-        }
-    }
-
-    // Empty slot "変更" button (right edge)
-    if (1060..=1140).contains(&x) {
-        let slot = if (160..=290).contains(&y) {
-            Some(2)
-        } else if (300..=430).contains(&y) {
-            Some(4)
-        } else if (440..=570).contains(&y) {
-            Some(6)
-        } else {
-            None
+            (row as u32 * 2 + 2, 935..=1065, 1065..=1190)
         };
-        if let Some(s) = slot {
-            return UiEvent::FleetChangeStart { slot: s };
+        if change.contains(&x) {
+            return UiEvent::FleetChangeStart { slot };
+        }
+        if detail.contains(&x) {
+            return UiEvent::ShipDetail { slot };
         }
     }
 
     UiEvent::UnknownClick { x, y }
 }
 
-fn detect_ship_selection(x: i32, y: i32) -> UiEvent {
-    // Ship type filter tab (right side, x≈1100-1160, y≈170-210)
-    if x >= 1100 && (150..=220).contains(&y) {
-        return UiEvent::ShipFilterChange;
+fn detect_fleet_preset_deployment(x: i32, y: i32) -> UiEvent {
+    let list_rows = [(245, 320), (320, 395), (395, 470), (470, 545), (545, 625)];
+    let apply_rows = [(280, 320), (355, 395), (430, 470), (505, 545), (580, 625)];
+    for (index, (min_y, max_y)) in apply_rows.iter().enumerate() {
+        if HitRegion::new(415, *min_y, 475, *max_y).contains(x, y) {
+            return UiEvent::FleetPresetAction {
+                action: "展開".to_string(),
+                row: index as u32 + 1,
+            };
+        }
     }
+    for (index, (min_y, max_y)) in list_rows.iter().enumerate() {
+        if HitRegion::new(165, *min_y, 415, *max_y).contains(x, y) {
+            return UiEvent::FleetPresetAction {
+                action: "選択".to_string(),
+                row: index as u32 + 1,
+            };
+        }
+    }
+    if HitRegion::new(415, 635, 485, 715).contains(x, y) {
+        UiEvent::FleetPresetNavigate {
+            action: "次".to_string(),
+        }
+    } else if HitRegion::new(170, 635, 255, 695).contains(x, y) {
+        UiEvent::FleetPresetNavigate {
+            action: "戻る".to_string(),
+        }
+    } else {
+        UiEvent::UnknownClick { x, y }
+    }
+}
 
-    // Sort tabs in list header (x≈530-1100, y≈120-140)
-    if (530..=1100).contains(&x) && (120..=140).contains(&y) {
+fn detect_ship_selection(x: i32, y: i32) -> UiEvent {
+    if (130..=190).contains(&y) && (1120..=1200).contains(&x) {
+        return UiEvent::ShipFilterChange {
+            filter: ShipFilter::Operation,
+        };
+    }
+    if (145..=190).contains(&y) && (560..1120).contains(&x) {
+        let filter = match x {
+            560..=599 => ShipFilter::All,
+            600..=664 => ShipFilter::Battleship,
+            665..=729 => ShipFilter::Carrier,
+            730..=794 => ShipFilter::HeavyCruiser,
+            795..=859 => ShipFilter::LightCruiser,
+            860..=924 => ShipFilter::Destroyer,
+            925..=989 => ShipFilter::CoastDefense,
+            990..=1054 => ShipFilter::Submarine,
+            1055..=1119 => ShipFilter::Auxiliary,
+            _ => ShipFilter::Auxiliary,
+        };
+        return UiEvent::ShipFilterChange { filter };
+    }
+    if (190..=225).contains(&y) && (1120..=1200).contains(&x) {
         return UiEvent::ShipSort;
     }
-
-    // Ship list rows (x≈530-1100, y≈140-680, ~30px per row)
-    if (530..=1100).contains(&x) && (140..=680).contains(&y) {
-        let row = ((y - 140) / 30) as u32 + 1;
-        return UiEvent::ShipSelect { row };
+    if (530..=1200).contains(&x) && (220..=650).contains(&y) {
+        let row = ((y - 220) / 43) as u32 + 1;
+        return UiEvent::ShipSelect { row: row.min(10) };
     }
-
-    // Page navigation (y≈700, x≈700-850)
-    if y >= 690 && (600..=900).contains(&x) {
-        // Rough page number detection
-        let page = ((x - 600) / 30) as u32 + 1;
-        return UiEvent::ShipListPage { page };
-    }
-
-    // "変更" button on right side (x≈1060-1160, y≈340-380)
-    if x >= 1060 && (320..=400).contains(&y) {
-        return UiEvent::FleetChangeConfirm;
+    if (650..=720).contains(&y) && (620..=1120).contains(&x) {
+        let action = match x {
+            620..=679 => ShipPageAction::First,
+            680..=739 => ShipPageAction::Previous,
+            740..=794 => ShipPageAction::Number(0),
+            795..=849 => ShipPageAction::Number(1),
+            850..=904 => ShipPageAction::Number(2),
+            905..=959 => ShipPageAction::Number(3),
+            960..=1014 => ShipPageAction::Number(4),
+            1015..=1069 => ShipPageAction::Next,
+            _ => ShipPageAction::Last,
+        };
+        return UiEvent::ShipListPage { action };
     }
 
     UiEvent::UnknownClick { x, y }
 }
 
 fn detect_ship_change_confirm(x: i32, y: i32) -> UiEvent {
-    // "変更" button at bottom right
-    if x >= 1020 && y >= 680 {
+    if HitRegion::new(955, 636, 1160, 710).contains(x, y) {
         return UiEvent::FleetChangeConfirm;
     }
     UiEvent::UnknownClick { x, y }
 }
 
 fn detect_remodel(x: i32, y: i32) -> UiEvent {
-    // 改装 has 5 fleet tabs (第1/第2/第3/第4/他) at y≈180-235.
-    // Calibrated from user clicks 2026-05-05:
-    //   第2 (271, 214), 第3 (313, 216), 第4 (369, 192), 他 (399, 201)
-    // Tabs spread over x≈200-420 at ~42px each.
-    // 他 is encoded as fleet=5.
-    if (180..=235).contains(&y) {
-        if (200..242).contains(&x) {
+    if HitRegion::new(945, 105, 1060, 165).contains(x, y) {
+        return UiEvent::RemodelPresetOpen {
+            mode: "展開".to_string(),
+        };
+    }
+    if HitRegion::new(1060, 105, 1200, 165).contains(x, y) {
+        return UiEvent::RemodelPresetOpen {
+            mode: "記録".to_string(),
+        };
+    }
+    if HitRegion::new(835, 625, 1020, 710).contains(x, y) {
+        return UiEvent::RemodelModernizationAction {
+            action: "開く".to_string(),
+        };
+    }
+    if (145..=220).contains(&y) {
+        if (185..240).contains(&x) {
             return UiEvent::FleetSelect { fleet: 1 };
-        } else if (242..285).contains(&x) {
+        } else if (240..295).contains(&x) {
             return UiEvent::FleetSelect { fleet: 2 };
-        } else if (285..330).contains(&x) {
+        } else if (295..350).contains(&x) {
             return UiEvent::FleetSelect { fleet: 3 };
-        } else if (330..380).contains(&x) {
+        } else if (350..405).contains(&x) {
             return UiEvent::FleetSelect { fleet: 4 };
-        } else if (380..425).contains(&x) {
+        } else if (405..=465).contains(&x) {
             return UiEvent::FleetSelect { fleet: 5 };
         }
     }
-    // Ship list on the left. Seven rows are visible in the captured layout.
-    if (175..=455).contains(&x) && (205..=705).contains(&y) {
-        let row = ((y - 205) / 80) as u32 + 1;
+    if (200..=455).contains(&x) && (218..=720).contains(&y) {
+        let row = ((y - 218) / 80) as u32 + 1;
         return UiEvent::RemodelShipSelect { row: row.min(7) };
     }
-
-    // Selected ship's equipment slots in the center panel.
-    if (500..=835).contains(&x) && (240..=440).contains(&y) {
-        let slot = ((y - 240) / 50) as u32 + 1;
-        return UiEvent::RemodelEquipmentSlot { slot: slot.min(4) };
+    if (500..=835).contains(&x) && (235..=493).contains(&y) {
+        let slot = ((y - 235) / 52) as u32 + 1;
+        return UiEvent::RemodelEquipmentSlot { slot: slot.min(5) };
     }
 
     UiEvent::UnknownClick { x, y }
 }
 
+fn detect_remodel_preset(x: i32, y: i32, mode: &str) -> UiEvent {
+    let list_x = [(125, 430), (450, 755), (775, 1080)];
+    let action_x = [(125, 300), (450, 625), (775, 950)];
+    for (index, (min_x, max_x)) in action_x.iter().enumerate() {
+        if HitRegion::new(*min_x, 510, *max_x, 570).contains(x, y) {
+            return UiEvent::RemodelPresetAction {
+                mode: mode.to_string(),
+                action: mode.to_string(),
+                column: index as u32 + 1,
+            };
+        }
+    }
+    for (index, (min_x, max_x)) in list_x.iter().enumerate() {
+        if HitRegion::new(*min_x, 145, *max_x, 510).contains(x, y) {
+            return UiEvent::RemodelPresetAction {
+                mode: mode.to_string(),
+                action: "選択".to_string(),
+                column: index as u32 + 1,
+            };
+        }
+    }
+    if HitRegion::new(1010, 45, 1110, 140).contains(x, y) {
+        UiEvent::RemodelPresetDone
+    } else {
+        UiEvent::UnknownClick { x, y }
+    }
+}
+
 fn detect_remodel_equipment_select(x: i32, y: i32) -> UiEvent {
-    // Equipment type / sorting controls in the list header.
-    if (590..=910).contains(&x) && (145..=190).contains(&y) {
+    if ((1070..=1200).contains(&x) || (590..=910).contains(&x)) && (145..=190).contains(&y) {
         return UiEvent::RemodelEquipmentFilterOpen;
     }
-
-    // Candidate equipment rows.
-    if (540..=1190).contains(&x) && (190..=650).contains(&y) {
+    if (540..=1190).contains(&x) && (190..=640).contains(&y) {
         let row = ((y - 190) / 45) as u32 + 1;
-        return UiEvent::RemodelEquipmentSelect { row };
+        return UiEvent::RemodelEquipmentSelect { row: row.min(10) };
     }
 
     UiEvent::UnknownClick { x, y }
 }
 
 fn detect_remodel_equipment_filter(x: i32, y: i32) -> UiEvent {
-    if (740..=870).contains(&x) && (180..=620).contains(&y) {
+    if (775..=855).contains(&x) && (180..=670).contains(&y) {
         UiEvent::RemodelEquipmentCategorySelect
     } else {
         UiEvent::UnknownClick { x, y }
@@ -752,23 +989,59 @@ fn detect_remodel_equipment_filter(x: i32, y: i32) -> UiEvent {
 }
 
 fn detect_remodel_equipment_confirm(x: i32, y: i32) -> UiEvent {
-    if (960..=1170).contains(&x) && (610..=710).contains(&y) {
+    if (980..=1175).contains(&x) && (625..=710).contains(&y) {
         UiEvent::RemodelEquipmentChangeConfirm
     } else {
         UiEvent::UnknownClick { x, y }
     }
 }
 
+fn detect_remodel_modernization(x: i32, y: i32) -> UiEvent {
+    let material_rows = [(155, 250), (250, 340), (340, 430), (430, 520), (520, 610)];
+    for (index, (min_y, max_y)) in material_rows.iter().enumerate() {
+        if HitRegion::new(715, *min_y, 1190, *max_y).contains(x, y) {
+            return UiEvent::RemodelModernizationMaterialOpen {
+                slot: index as u32 + 1,
+            };
+        }
+    }
+    let action = if HitRegion::new(710, 630, 860, 710).contains(x, y) {
+        Some("キャンセル")
+    } else if HitRegion::new(860, 625, 1025, 710).contains(x, y) {
+        Some("実行左")
+    } else if HitRegion::new(1025, 625, 1195, 710).contains(x, y) {
+        Some("実行右")
+    } else {
+        None
+    };
+    action.map_or(UiEvent::UnknownClick { x, y }, |action| {
+        UiEvent::RemodelModernizationAction {
+            action: action.to_string(),
+        }
+    })
+}
+
+fn detect_remodel_modernization_material(x: i32, y: i32) -> UiEvent {
+    if (650..=1200).contains(&x) && (190..=640).contains(&y) {
+        let row = ((y - 190) / 45) as u32 + 1;
+        UiEvent::RemodelModernizationMaterialSelect { row: row.min(10) }
+    } else {
+        UiEvent::UnknownClick { x, y }
+    }
+}
+
 fn detect_resupply(x: i32, y: i32) -> UiEvent {
-    // Fleet tabs (y≈100-120)
-    if (95..=125).contains(&y) {
-        let fleet = if (80..110).contains(&x) {
+    if HitRegion::new(150, 145, 197, 212).contains(x, y) {
+        return UiEvent::SupplySelectAll;
+    }
+    if (145..=212).contains(&y) {
+        let fleet = if (198..250).contains(&x) {
             1
-        } else if (110..140).contains(&x) {
+        } else if (250..296).contains(&x) {
             2
-        } else if (140..170).contains(&x) {
+        } else if (296..342).contains(&x) {
             3
-        } else if (170..200).contains(&x) {
+        } else if (342..=387).contains(&x) {
             4
         } else {
             return UiEvent::UnknownClick { x, y };
@@ -776,15 +1049,36 @@ fn detect_resupply(x: i32, y: i32) -> UiEvent {
         return UiEvent::SupplyFleetSelect { fleet };
     }
 
-    // "まとめて補給" button (bottom right)
-    if x >= 1000 && y >= 680 {
+    if HitRegion::new(930, 635, 1200, 705).contains(x, y) {
         return UiEvent::SupplyExecute;
     }
-
-    // Ship rows (x≈100-800, y≈140-600, ~80px per row)
-    if (100..=800).contains(&x) && (140..=600).contains(&y) {
-        let row = ((y - 140) / 80) as u32 + 1;
-        return UiEvent::SupplyShipToggle { row };
+    if HitRegion::new(925, 584, 1060, 636).contains(x, y) {
+        return UiEvent::SupplyAuxiliaryAction {
+            action: "艦載機補充".to_string(),
+        };
+    }
+    if HitRegion::new(1061, 584, 1200, 636).contains(x, y) {
+        return UiEvent::SupplyAuxiliaryAction {
+            action: "艦隊全補給".to_string(),
+        };
+    }
+    let rows = [
+        (216, 288),
+        (289, 365),
+        (366, 442),
+        (443, 519),
+        (520, 596),
+        (597, 675),
+    ];
+    if (200..=912).contains(&x) {
+        if let Some(index) = rows
+            .iter()
+            .position(|(min, max)| (*min..=*max).contains(&y))
+        {
+            return UiEvent::SupplyShipToggle {
+                row: index as u32 + 1,
+            };
+        }
     }
 
     UiEvent::UnknownClick { x, y }
@@ -898,10 +1192,9 @@ fn detect_quest_list(x: i32, y: i32) -> UiEvent {
         }
     }
 
-    // Quest rows (x≈200-1100, y≈120-680, ~100px per row)
-    if (200..=1100).contains(&x) && (120..=680).contains(&y) {
-        let row = ((y - 120) / 100) as u32 + 1;
-        return UiEvent::QuestSelect { row };
+    if (200..=1100).contains(&x) && (180..=680).contains(&y) {
+        let row = ((y - 180) / 83) as u32 + 1;
+        return UiEvent::QuestSelect { row: row.min(6) };
     }
 
     UiEvent::UnknownClick { x, y }

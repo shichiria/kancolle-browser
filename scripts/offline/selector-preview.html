@@ -1,0 +1,10 @@
+<!doctype html><html lang="ja"><meta charset="utf-8"><title>艦娘選択 COND表示の検証</title>
+<style>body{background:#17212a;color:#fff;font:14px sans-serif;margin:16px}select{padding:8px}#frame{position:relative;width:1200px;height:720px;transform-origin:top left}img,iframe{position:absolute;inset:0;width:1200px;height:720px;border:0}iframe{pointer-events:none}pre{white-space:pre-wrap}</style>
+<p>元クライアントの保存画像 ＋ Rust画像認識で特定した艦娘のCOND（検証用・本番接続なし）</p>
+<select id="cases"></select><pre id="state"></pre><div id="frame"><img id="game"><iframe id="overlay" src="/__offline/cond-overlay"></iframe></div>
+<script>
+let selected;const frame=document.querySelector('#frame'),overlay=document.querySelector('#overlay');
+fetch('/__offline/selector-replay.json').then(r=>r.json()).then(cases=>{cases.forEach((c,i)=>{const o=document.createElement('option');o.value=i;o.textContent='P'+(c.selection.page+1)+' / sort '+c.selection.sort+' / '+c.file;document.querySelector('#cases').append(o);});const show=()=>{selected=cases[document.querySelector('#cases').value];document.querySelector('#game').src=selected.png;document.querySelector('#state').textContent=JSON.stringify({selection:selected.selection,ids:selected.ids,COND:selected.conditions});};document.querySelector('#cases').onchange=show;show();});
+setInterval(()=>{if(selected&&overlay.contentWindow.showFleetStatus)overlay.contentWindow.showFleetStatus([],[],selected.conditions);},200);
+function fit(){frame.style.transform='scale('+Math.max(.1,Math.min(1,(innerWidth-32)/1200,(innerHeight-frame.offsetTop-16)/720))+')';}window.onresize=fit;document.querySelector('#game').onload=fit;fit();
+</script></html>

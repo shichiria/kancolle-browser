@@ -100,6 +100,48 @@ pub(crate) fn get_battle_info_enabled(state: State<AppState>) -> bool {
     state.prefs.battle_info_enabled.load(Ordering::Relaxed)
 }
 
+#[tauri::command]
+pub(crate) fn set_fleet_cond_enabled(
+    app: tauri::AppHandle,
+    state: State<AppState>,
+    enabled: bool,
+) -> Result<(), String> {
+    state
+        .prefs
+        .fleet_cond_enabled
+        .store(enabled, Ordering::Relaxed);
+    crate::settings::persist_flag(&app, crate::settings::FLEET_COND_ENABLED, enabled)?;
+    crate::nozaki_timer::refresh_overlay(&app);
+    info!("Fleet Cond overlay set to {enabled}");
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) fn get_fleet_cond_enabled(state: State<AppState>) -> bool {
+    state.prefs.fleet_cond_enabled.load(Ordering::Relaxed)
+}
+
+#[tauri::command]
+pub(crate) fn set_support_timer_enabled(
+    app: tauri::AppHandle,
+    state: State<AppState>,
+    enabled: bool,
+) -> Result<(), String> {
+    state
+        .prefs
+        .support_timer_enabled
+        .store(enabled, Ordering::Relaxed);
+    crate::settings::persist_flag(&app, crate::settings::SUPPORT_TIMER_ENABLED, enabled)?;
+    crate::nozaki_timer::refresh_overlay(&app);
+    info!("Support timer overlay set to {enabled}");
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) fn get_support_timer_enabled(state: State<AppState>) -> bool {
+    state.prefs.support_timer_enabled.load(Ordering::Relaxed)
+}
+
 /// Show or hide the overlay webview.
 #[tauri::command]
 pub(crate) fn set_overlay_visible(app: tauri::AppHandle, visible: bool) -> Result<(), String> {
@@ -182,15 +224,25 @@ pub fn show_minimap_overlay(app: &tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// Toggle minimap on/off (called from game control bar)
+/// Toggle minimap on/off.
 #[tauri::command]
 pub(crate) async fn toggle_minimap(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     game_state: State<'_, crate::api::models::GameState>,
 ) -> Result<bool, String> {
-    let was_enabled = state.prefs.minimap_enabled.load(Ordering::Relaxed);
-    let enabled = !was_enabled;
+    let enabled = !state.prefs.minimap_enabled.load(Ordering::Relaxed);
+    set_minimap_enabled(app, state, game_state, enabled).await
+}
+
+/// Set minimap visibility explicitly (used by the overlay settings screen).
+#[tauri::command]
+pub(crate) async fn set_minimap_enabled(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    game_state: State<'_, crate::api::models::GameState>,
+    enabled: bool,
+) -> Result<bool, String> {
     state
         .prefs
         .minimap_enabled
@@ -198,7 +250,6 @@ pub(crate) async fn toggle_minimap(
 
     crate::settings::persist_flag(&app, crate::settings::MINIMAP_ENABLED, enabled)?;
 
-    let overlay = app.get_webview("game-overlay").ok_or("Overlay not found")?;
     if enabled {
         // Immediately show minimap with current sortie data if in sortie
         let inner = game_state.inner.read().await;
@@ -207,10 +258,12 @@ pub(crate) async fn toggle_minimap(
         }
         // If no active sortie, overlay stays 1x1 — nothing to show
     } else {
-        let _ = overlay.eval("window.hideMinimap()");
-        overlay
-            .set_size(tauri::LogicalSize::new(1.0, 1.0))
-            .map_err(|e| e.to_string())?;
+        if let Some(overlay) = app.get_webview("game-overlay") {
+            let _ = overlay.eval("window.hideMinimap()");
+            overlay
+                .set_size(tauri::LogicalSize::new(1.0, 1.0))
+                .map_err(|e| e.to_string())?;
+        }
     }
     Ok(enabled)
 }

@@ -46,15 +46,18 @@ pub(super) fn build_ship_info(
         .map(|m| m.name.clone())
         .unwrap_or_else(|| format!("Unknown({})", ship.api_ship_id));
     let stype = master.map(|m| m.stype).unwrap_or(0);
+    let sort_id = master.map(|m| m.sort_id).unwrap_or(0);
 
     ShipInfo {
         ship_id: ship.api_ship_id,
         name,
         stype,
+        sort_id,
         lv: ship.api_lv,
         hp: ship.api_nowhp,
         maxhp: ship.api_maxhp,
         cond: ship.api_cond,
+        ndock_time: ship.api_ndock_time,
         fuel: ship.api_fuel,
         bull: ship.api_bull,
         firepower: extract_stat_value(&ship.api_karyoku),

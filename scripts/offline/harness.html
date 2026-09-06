@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="ja"><meta charset="utf-8"><title>艦これ UI解析 — ローカル</title>
+<style>body{margin:0;background:#18212a;color:white;font:14px sans-serif}header{padding:10px}iframe{border:0;width:1200px;height:720px;display:block}button{margin:3px;padding:5px 9px}pre{white-space:pre-wrap;max-height:180px;overflow:auto}a{color:#9de4df}</style>
+<header>ローカルの保存データ / 本番への接続なし / 更新操作は未対応 / 時計は保存時点から進行
+<button id="capture">クリック領域を保存</button> <a href="/__offline/atlas" target="_blank">UI仕様アトラス</a>
+<button id="selectorTemplates">COND認識テンプレート生成</button>
+<div id="scenes"></div><span id="status">GAME START後に画面を選択できます。</span></header>
+<div id="viewport"><iframe id="game" sandbox="allow-scripts allow-same-origin" src="/kcs2/index.php?api_token=offline-test&api_root=/kcsapi"></iframe></div><pre id="result"></pre>
+<script>
+const frame=document.querySelector('#game');
+const status=document.querySelector('#status');
+const save=async()=>{const snapshot=frame.contentWindow.offlineInspect();const response=await fetch('/__offline/capture',{method:'POST',body:JSON.stringify(snapshot)});if(!response.ok)throw Error('保存失敗');document.querySelector('#result').textContent=JSON.stringify(await response.json());return snapshot;};
+document.querySelector('#capture').onclick=()=>save().catch(e=>status.textContent=e.message);
+document.querySelector('#selectorTemplates').onclick=async()=>{try{const script=frame.contentDocument.createElement('script');script.src='/__offline/selector-templates.js';await new Promise((resolve,reject)=>{script.onload=resolve;script.onerror=reject;frame.contentDocument.head.append(script);});status.textContent=JSON.stringify(await frame.contentWindow.buildSelectorTemplates());}catch(e){status.textContent=e.message;document.querySelector('#result').textContent=e.stack;}};
+for(const [id,name] of [[0,'母港'],[11,'編成'],[12,'補給'],[13,'改装'],[14,'入渠'],[15,'工廠'],[21,'戦績'],[23,'図鑑'],[24,'アイテム'],[25,'模様替え'],[26,'任務'],[31,'改修工廠']]) {
+  const button=document.createElement('button');button.textContent=name;button.onclick=async()=>{
+    try {status.textContent=name+'を開いています…';await frame.contentWindow.offlineGoScene(id);const snapshot=await save();status.textContent=name+' / '+snapshot.scene+' / 座標を保存しました。'+(snapshot.inspectionErrors?.length ? ' 採取エラー '+snapshot.inspectionErrors.length+' 件' : '');}catch(e){status.textContent=name+' / '+e.message;document.querySelector('#result').textContent=e.stack;}
+  };document.querySelector('#scenes').append(button);
+}
+function fit(){const scale=Math.max(.2,Math.min(1,(innerWidth-16)/1200,(innerHeight-document.querySelector('header').offsetHeight-48)/720));frame.style.transformOrigin='top left';frame.style.transform='scale('+scale+')';document.querySelector('#viewport').style.height=(720*scale)+'px';document.querySelector('#viewport').style.width=(1200*scale)+'px';}
+window.addEventListener('resize',fit);fit();
+</script></html>

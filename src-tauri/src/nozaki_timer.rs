@@ -2,8 +2,8 @@ use serde::{Deserialize, Deserializer, Serialize};
 use tauri::Manager;
 
 use crate::api::models::GameStateInner;
-use crate::game_window::CONTROL_BAR_HEIGHT;
-use crate::ui_event::Screen;
+use crate::game_window::{CONTROL_BAR_HEIGHT, GAME_HEIGHT, GAME_WIDTH};
+use crate::ui_event::{Screen, ShipFilter, ShipPageAction, UiEvent};
 use crate::AppState;
 
 const AKASHI_ID: i32 = 182;
@@ -15,14 +15,6 @@ const REPAIR_FACILITY_ID: i32 = 86;
 const SUPPLY_INTERVAL_MS: i64 = 15 * 60 * 1000;
 const REPAIR_INTERVAL_MS: i64 = 20 * 60 * 1000;
 const FLEET_COUNT: usize = 4;
-
-// Native 1200x720 game-canvas coordinates. This is the gap immediately to
-// the right of the fourth fleet tab on the composition screen. Two cards fit
-// side by side when Akashi and Nozaki are used together.
-const OVERLAY_X: f64 = 360.0;
-const OVERLAY_Y: f64 = 174.0;
-const OVERLAY_W: f64 = 220.0;
-const OVERLAY_H: f64 = 44.0;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 struct FleetTimerInfo {
@@ -162,6 +154,72 @@ struct FleetShipSnapshot {
     instance_id: i32,
     master_id: i32,
     repair_facilities: usize,
+    cond: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ShipCandidateSnapshot {
+    instance_id: i32,
+    sort_id: i32,
+    stype: i32,
+    lv: i32,
+    hp: i32,
+    maxhp: i32,
+    ndock_time: i64,
+    cond: i32,
+    sally_area: i32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShipSortMode {
+    ShipOrder,
+    New,
+    Damage,
+    RepairTime,
+    Level,
+}
+
+impl ShipSortMode {
+    fn next(self) -> Self {
+        const MODES: [ShipSortMode; 5] = [
+            ShipSortMode::ShipOrder,
+            ShipSortMode::New,
+            ShipSortMode::Damage,
+            ShipSortMode::RepairTime,
+            ShipSortMode::Level,
+        ];
+        let index = MODES.iter().position(|mode| *mode == self).unwrap_or(0);
+        let next = (index + 1) % MODES.len();
+        MODES[next]
+    }
+}
+
+#[derive(Debug, Clone)]
+struct ShipSelectionState {
+    filter: ShipFilter,
+    operation_only: bool,
+    sort: ShipSortMode,
+    page: usize,
+    excluded_ship_id: Option<i32>,
+}
+
+impl Default for ShipSelectionState {
+    fn default() -> Self {
+        Self {
+            filter: ShipFilter::All,
+            operation_only: false,
+            sort: ShipSortMode::Level,
+            page: 0,
+            excluded_ship_id: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ShipSelectionData {
+    candidates: Vec<ShipCandidateSnapshot>,
+    fleets: Vec<Vec<i32>>,
+    state: ShipSelectionState,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -318,6 +376,7 @@ fn snapshot_fleets(game_state: &GameStateInner) -> Vec<Vec<FleetShipSnapshot>> {
                                 instance_id: *instance_id,
                                 master_id: ship.map(|ship| ship.ship_id).unwrap_or(0),
                                 repair_facilities,
+                                cond: ship.map(|ship| ship.cond).unwrap_or(0),
                             }
                         })
                         .collect()
@@ -327,10 +386,166 @@ fn snapshot_fleets(game_state: &GameStateInner) -> Vec<Vec<FleetShipSnapshot>> {
         .collect()
 }
 
+fn snapshot_candidates(game_state: &GameStateInner) -> Vec<ShipCandidateSnapshot> {
+    game_state
+        .profile
+        .ships
+        .iter()
+        .map(|(instance_id, ship)| ShipCandidateSnapshot {
+            instance_id: *instance_id,
+            sort_id: ship.sort_id,
+            stype: ship.stype,
+            lv: ship.lv,
+            hp: ship.hp,
+            maxhp: ship.maxhp,
+            ndock_time: ship.ndock_time,
+            cond: ship.cond,
+            sally_area: ship.sally_area,
+        })
+        .collect()
+}
+
+fn category_for_stype(stype: i32) -> ShipFilter {
+    match stype {
+        8..=10 => ShipFilter::Battleship,
+        7 | 11 | 18 => ShipFilter::Carrier,
+        5 | 6 => ShipFilter::HeavyCruiser,
+        3 | 4 | 21 => ShipFilter::LightCruiser,
+        2 => ShipFilter::Destroyer,
+        1 => ShipFilter::CoastDefense,
+        13 | 14 => ShipFilter::Submarine,
+        _ => ShipFilter::Auxiliary,
+    }
+}
+
+fn matches_filter(ship: &ShipCandidateSnapshot, filter: ShipFilter) -> bool {
+    filter == ShipFilter::All || category_for_stype(ship.stype) == filter
+}
+
+fn compare_damage(
+    left: &ShipCandidateSnapshot,
+    right: &ShipCandidateSnapshot,
+) -> std::cmp::Ordering {
+    let left_max = i64::from(left.maxhp.max(1));
+    let right_max = i64::from(right.maxhp.max(1));
+    (i64::from(left.hp) * right_max).cmp(&(i64::from(right.hp) * left_max))
+}
+
+fn filtered_candidates(data: &ShipSelectionData) -> Vec<&ShipCandidateSnapshot> {
+    let mut ships = data
+        .candidates
+        .iter()
+        .filter(|ship| Some(ship.instance_id) != data.state.excluded_ship_id)
+        .filter(|ship| matches_filter(ship, data.state.filter))
+        .filter(|ship| !data.state.operation_only || ship.sally_area > 0)
+        .collect::<Vec<_>>();
+
+    ships.sort_by(|left, right| {
+        let primary = match data.state.sort {
+            ShipSortMode::ShipOrder => left.sort_id.cmp(&right.sort_id),
+            ShipSortMode::New => right.instance_id.cmp(&left.instance_id),
+            ShipSortMode::Damage => {
+                compare_damage(left, right).then_with(|| right.ndock_time.cmp(&left.ndock_time))
+            }
+            ShipSortMode::RepairTime => right
+                .ndock_time
+                .cmp(&left.ndock_time)
+                .then_with(|| compare_damage(left, right)),
+            ShipSortMode::Level => right.lv.cmp(&left.lv),
+        };
+        primary
+            .then_with(|| left.sort_id.cmp(&right.sort_id))
+            .then_with(|| left.instance_id.cmp(&right.instance_id))
+    });
+    ships
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+fn candidate_conditions(data: &ShipSelectionData) -> Vec<i32> {
+    filtered_candidates(data)
+        .into_iter()
+        .skip(data.state.page * 10)
+        .take(10)
+        .map(|ship| ship.cond)
+        .collect()
+}
+
+fn reset_ship_selection(data: &mut ShipSelectionData, fleet: Option<u32>, slot: u32) {
+    let excluded_ship_id = fleet
+        .and_then(|fleet| fleet.checked_sub(1))
+        .and_then(|fleet| data.fleets.get(fleet as usize))
+        .and_then(|ships| ships.get(slot.saturating_sub(1) as usize))
+        .copied();
+    data.state = ShipSelectionState {
+        excluded_ship_id,
+        ..ShipSelectionState::default()
+    };
+}
+
+fn update_page(data: &mut ShipSelectionData, action: ShipPageAction) {
+    let item_count = filtered_candidates(data).len();
+    let last_page = item_count.saturating_sub(1) / 10;
+    data.state.page = match action {
+        ShipPageAction::First => 0,
+        ShipPageAction::Previous => data.state.page.saturating_sub(1),
+        ShipPageAction::Next => (data.state.page + 1).min(last_page),
+        ShipPageAction::Last => last_page,
+        ShipPageAction::Number(slot) => {
+            let first_visible = if last_page < 5 {
+                0
+            } else {
+                data.state.page.saturating_sub(2).min(last_page - 4)
+            };
+            (first_visible + slot as usize).min(last_page)
+        }
+    };
+}
+
+/// Track the controls which change the visible rows of the composition ship
+/// picker. Returns true when the overlay should be redrawn.
+pub(crate) fn update_ship_selection(app: &tauri::AppHandle, event: &UiEvent) -> bool {
+    let app_state = app.state::<AppState>();
+    let mut data = crate::lock_or_recover(&app_state.overlay.ship_selection, "ship_selection");
+    match event {
+        UiEvent::FleetChangeStart { slot } => {
+            let fleet =
+                *crate::lock_or_recover(&app_state.navigation.current_fleet, "current_fleet");
+            reset_ship_selection(&mut data, fleet, *slot);
+            true
+        }
+        UiEvent::ShipFilterChange { filter } => {
+            if *filter == ShipFilter::Operation {
+                data.state.operation_only = !data.state.operation_only;
+            } else {
+                data.state.filter = *filter;
+            }
+            data.state.page = 0;
+            true
+        }
+        UiEvent::ShipSort => {
+            data.state.sort = data.state.sort.next();
+            data.state.page = 0;
+            true
+        }
+        UiEvent::ShipListPage { action } => {
+            update_page(&mut data, *action);
+            true
+        }
+        _ => false,
+    }
+}
+
 /// Reconcile the shared Nozaki (15-minute) and anchorage-repair (20-minute)
 /// countdowns after an observed game-state update.
 pub(crate) fn sync(app: &tauri::AppHandle, game_state: &GameStateInner, reason: SyncReason) {
+    crate::ship_selector::invalidate(app);
     let fleets = snapshot_fleets(game_state);
+    let candidates = snapshot_candidates(game_state);
+    let fleet_ship_ids = game_state.profile.fleets.clone();
+    let fleet_conds = fleets
+        .iter()
+        .map(|ships| ships.iter().map(|ship| ship.cond).collect::<Vec<_>>())
+        .collect::<Vec<_>>();
     let nozaki = fleets
         .iter()
         .enumerate()
@@ -344,6 +559,12 @@ pub(crate) fn sync(app: &tauri::AppHandle, game_state: &GameStateInner, reason: 
 
     let observed_at = chrono::Utc::now().timestamp_millis();
     let app_state = app.state::<AppState>();
+    *crate::lock_or_recover(&app_state.overlay.fleet_conds, "fleet_conds") = fleet_conds;
+    {
+        let mut data = crate::lock_or_recover(&app_state.overlay.ship_selection, "ship_selection");
+        data.candidates = candidates;
+        data.fleets = fleet_ship_ids;
+    }
     let mut guard = crate::lock_or_recover(&app_state.overlay.support_timers, "support_timers");
     let previous = guard.clone();
     let next = SupportTimers {
@@ -375,10 +596,16 @@ pub(crate) fn sync(app: &tauri::AppHandle, game_state: &GameStateInner, reason: 
     refresh_overlay(app);
 }
 
-fn should_show(screen: Screen, fleet: Option<u32>, timer_count: usize) -> bool {
-    screen == Screen::FleetComposition
+fn should_show(
+    screen: Screen,
+    fleet: Option<u32>,
+    fleet_item_count: usize,
+    candidate_count: usize,
+) -> bool {
+    (screen == Screen::FleetComposition
         && fleet.is_some_and(|fleet| (1..=FLEET_COUNT as u32).contains(&fleet))
-        && timer_count > 0
+        && fleet_item_count > 0)
+        || (screen == Screen::ShipSelection && candidate_count > 0)
 }
 
 #[derive(Serialize)]
@@ -422,21 +649,107 @@ fn overlay_timers(state: &SupportTimers, fleet_index: usize) -> Vec<OverlayTimer
 /// Apply current screen/fleet visibility to the click-through game overlay.
 pub(crate) fn refresh_overlay(app: &tauri::AppHandle) {
     let app_state = app.state::<AppState>();
-    let screen = *crate::lock_or_recover(&app_state.navigation.current_screen, "current_screen");
-    let fleet = *crate::lock_or_recover(&app_state.navigation.current_fleet, "current_fleet");
+    let inferred_screen = *crate::lock_or_recover(&app_state.navigation.current_screen, "current_screen");
+    let candidate_conditions=crate::lock_or_recover(&app_state.overlay.selector,"selector").conditions();
+    let verified_fleet = crate::lock_or_recover(&app_state.overlay.selector,"selector").fleet_view();
+    let mut screen = crate::ship_selector::overlay_screen(inferred_screen, !candidate_conditions.is_empty());
+    if candidate_conditions.is_empty() && verified_fleet.is_some() && crate::ship_selector::may_observe(inferred_screen) {
+        screen = Screen::FleetComposition;
+    }
+    let fleet = verified_fleet.as_ref().map(|v| v.fleet)
+        .or(*crate::lock_or_recover(&app_state.navigation.current_fleet, "current_fleet"));
     let state = crate::lock_or_recover(&app_state.overlay.support_timers, "support_timers").clone();
-    let timers = fleet
+    let timers = (screen == Screen::FleetComposition)
+        .then_some(fleet)
+        .flatten()
         .and_then(|fleet| fleet.checked_sub(1))
         .map(|index| overlay_timers(&state, index as usize))
         .unwrap_or_default();
+    let mut conditions = (screen == Screen::FleetComposition)
+        .then_some(fleet)
+        .flatten()
+        .and_then(|fleet| fleet.checked_sub(1))
+        .and_then(|index| {
+            crate::lock_or_recover(&app_state.overlay.fleet_conds, "fleet_conds")
+                .get(index as usize)
+                .cloned()
+        })
+        .unwrap_or_default();
+    if screen == Screen::FleetComposition {
+        if let Some(ref view) = verified_fleet {
+            conditions = view.rows.iter().map(|row| row.cond).collect();
+        } else if crate::lock_or_recover(&app_state.overlay.fleet_conds, "fleet_conds")
+            .get(2).is_some_and(|ships| ships.len() > 6) {
+            // Seven-ship mode permits wheel-based fleet changes too. Do not
+            // fall back to the old tab/origin guess while visual state is unknown.
+            conditions.clear();
+        }
+    }
 
-    if should_show(screen, fleet, timers.len()) {
-        if let Err(error) = show_overlay(app, &timers) {
+    let visible_timers = if app_state
+        .prefs
+        .support_timer_enabled
+        .load(std::sync::atomic::Ordering::Relaxed)
+    {
+        timers.as_slice()
+    } else {
+        &[]
+    };
+    let visible_conditions = if app_state
+        .prefs
+        .fleet_cond_enabled
+        .load(std::sync::atomic::Ordering::Relaxed)
+    {
+        conditions.as_slice()
+    } else {
+        &[]
+    };
+    // Never use the legacy coordinate-only candidate estimate for row labels.
+    let visible_candidate_conditions = if screen==Screen::ShipSelection
+        && app_state.prefs.fleet_cond_enabled.load(std::sync::atomic::Ordering::Relaxed) {
+        candidate_conditions.as_slice()
+    } else { &[] };
+
+    if should_show(
+        screen,
+        fleet,
+        visible_timers.len() + visible_conditions.len(),
+        visible_candidate_conditions.len(),
+    ) {
+        if let Err(error) = show_overlay(
+            app,
+            visible_timers,
+            visible_conditions,
+            visible_candidate_conditions,
+            verified_fleet.is_some() && !visible_conditions.is_empty(),
+        ) {
             log::warn!("[SupportTimer] failed to show overlay: {}", error);
         }
     } else {
         hide_overlay(app);
     }
+}
+
+/// Re-read fleet data whenever navigation enters the composition screen. The
+/// delayed pass covers the game's screen animation and restores an overlay
+/// that was hidden while the user was at the homeport.
+pub(crate) fn refresh_after_navigation(app: &tauri::AppHandle) {
+    refresh_overlay(app);
+    let screen = *crate::lock_or_recover(
+        &app.state::<AppState>().navigation.current_screen,
+        "current_screen",
+    );
+    if !matches!(screen, Screen::FleetComposition | Screen::ShipSelection) {
+        return;
+    }
+
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(tokio::time::Duration::from_millis(150)).await;
+        let game_state = app.state::<crate::api::models::GameState>();
+        let state = game_state.inner.read().await;
+        sync(&app, &state, SyncReason::Observe);
+    });
 }
 
 fn position_overlay(app: &tauri::AppHandle) -> Result<(), String> {
@@ -448,12 +761,12 @@ fn position_overlay(app: &tauri::AppHandle) -> Result<(), String> {
     let scale = game_window.scale_factor().unwrap_or(1.0);
     let zoom = *crate::lock_or_recover(&app.state::<AppState>().overlay.game_zoom, "game_zoom");
 
-    let dx = (OVERLAY_X * zoom * scale).round() as i32;
-    let dy = ((CONTROL_BAR_HEIGHT + OVERLAY_Y) * zoom * scale).round() as i32;
+    let dx = 0;
+    let dy = (CONTROL_BAR_HEIGHT * zoom * scale).round() as i32;
     #[cfg(target_os = "macos")]
     let (dx, dy) = (dx + (6.0 * scale) as i32, dy + (30.0 * scale) as i32);
-    let width = (OVERLAY_W * zoom * scale).round().max(1.0) as u32;
-    let height = (OVERLAY_H * zoom * scale).round().max(1.0) as u32;
+    let width = (GAME_WIDTH * zoom * scale).round().max(1.0) as u32;
+    let height = (GAME_HEIGHT * zoom * scale).round().max(1.0) as u32;
 
     timer_window
         .set_position(tauri::PhysicalPosition::new(
@@ -473,19 +786,60 @@ fn position_overlay(app: &tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-fn show_overlay(app: &tauri::AppHandle, timers: &[OverlayTimer]) -> Result<(), String> {
+fn show_overlay(
+    app: &tauri::AppHandle,
+    timers: &[OverlayTimer],
+    conditions: &[i32],
+    candidate_conditions: &[i32],
+    verified_fleet: bool,
+) -> Result<(), String> {
+    let candidate_revision = crate::ship_selector::input_revision();
+    if !candidate_conditions.is_empty()
+        && crate::lock_or_recover(&app.state::<AppState>().overlay.selector, "selector").conditions() != candidate_conditions
+    {
+        hide_overlay(app);
+        return Ok(());
+    }
+    if verified_fleet && crate::lock_or_recover(&app.state::<AppState>().overlay.selector,"selector")
+        .fleet_view().map(|view| view.rows.iter().map(|row| row.cond).collect::<Vec<_>>()).as_deref() != Some(conditions) {
+        hide_overlay(app);
+        return Ok(());
+    }
+    crate::ship_selector::mark_visible(!candidate_conditions.is_empty() || verified_fleet);
     position_overlay(app)?;
     let webview = app
         .get_webview("nozaki-timer-content")
         .ok_or("Support timer webview not found")?;
     let data = serde_json::to_string(timers).map_err(|e| e.to_string())?;
+    let conds = serde_json::to_string(conditions).map_err(|e| e.to_string())?;
+    let candidate_conds = serde_json::to_string(candidate_conditions).map_err(|e| e.to_string())?;
     webview
-        .eval(format!("window.showSupportTimers({data})"))
+        .eval(format!(
+            "window.showFleetStatus({data}, {conds}, {candidate_conds}, {verified_fleet})"
+        ))
         .map_err(|e| e.to_string())?;
-    app.get_window("nozaki-timer")
-        .ok_or("Support timer window not found")?
+    let window = app.get_window("nozaki-timer")
+        .ok_or("Support timer window not found")?;
+    window
         .show()
         .map_err(|e| e.to_string())?;
+    #[cfg(target_os = "windows")]
+    {
+        // The input hook hides HWND directly, without changing Tao's cached
+        // visible flag. A subsequent Tauri show() alone may therefore be a no-op.
+        // Reassert native visibility without activating the overlay.
+        let hwnd = window.hwnd().map_err(|e| e.to_string())?.0;
+        unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::ShowWindowAsync(
+                hwnd,
+                windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNOACTIVATE,
+            );
+        }
+    }
+    if (!candidate_conditions.is_empty() || verified_fleet) && candidate_revision != crate::ship_selector::input_revision() {
+        hide_overlay(app);
+        return Ok(());
+    }
     app.state::<AppState>()
         .overlay
         .support_timer_visible
@@ -494,6 +848,7 @@ fn show_overlay(app: &tauri::AppHandle, timers: &[OverlayTimer]) -> Result<(), S
 }
 
 fn hide_overlay(app: &tauri::AppHandle) {
+    crate::ship_selector::mark_visible(false);
     if let Some(window) = app.get_window("nozaki-timer") {
         let _ = window.hide();
     }
@@ -526,6 +881,7 @@ mod tests {
             instance_id,
             master_id,
             repair_facilities: 0,
+            cond: 49,
         }
     }
 
@@ -538,7 +894,98 @@ mod tests {
             instance_id,
             master_id,
             repair_facilities,
+            cond: 49,
         }
+    }
+
+    fn candidate(
+        instance_id: i32,
+        sort_id: i32,
+        stype: i32,
+        lv: i32,
+        hp: i32,
+        maxhp: i32,
+        ndock_time: i64,
+        cond: i32,
+        sally_area: i32,
+    ) -> ShipCandidateSnapshot {
+        ShipCandidateSnapshot {
+            instance_id,
+            sort_id,
+            stype,
+            lv,
+            hp,
+            maxhp,
+            ndock_time,
+            cond,
+            sally_area,
+        }
+    }
+
+    #[test]
+    fn candidate_sort_cycle_matches_the_game_controls() {
+        let mut data = ShipSelectionData {
+            candidates: vec![
+                candidate(100, 30, 2, 99, 30, 30, 0, 40, 0),
+                candidate(101, 10, 2, 99, 10, 30, 2_000, 50, 2),
+                candidate(102, 20, 11, 120, 20, 40, 1_000, 60, 1),
+            ],
+            ..ShipSelectionData::default()
+        };
+
+        let ids = |data: &ShipSelectionData| {
+            filtered_candidates(data)
+                .into_iter()
+                .map(|ship| ship.instance_id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&data), vec![102, 101, 100]);
+
+        data.state.sort = data.state.sort.next();
+        assert_eq!(data.state.sort, ShipSortMode::ShipOrder);
+        assert_eq!(ids(&data), vec![101, 102, 100]);
+        data.state.sort = data.state.sort.next();
+        assert_eq!(data.state.sort, ShipSortMode::New);
+        assert_eq!(ids(&data), vec![102, 101, 100]);
+        data.state.sort = data.state.sort.next().next();
+        assert_eq!(data.state.sort, ShipSortMode::RepairTime);
+        assert_eq!(ids(&data), vec![101, 102, 100]);
+    }
+
+    #[test]
+    fn candidate_filters_exclusion_and_pages_keep_rows_aligned() {
+        let mut data = ShipSelectionData {
+            candidates: (0..61)
+                .map(|index| {
+                    candidate(
+                        100 + index,
+                        index,
+                        if index == 60 { 11 } else { 2 },
+                        100 - index,
+                        30,
+                        30,
+                        0,
+                        index,
+                        if index % 2 == 0 { 1 } else { 0 },
+                    )
+                })
+                .collect(),
+            ..ShipSelectionData::default()
+        };
+        data.state.filter = ShipFilter::Destroyer;
+        data.state.operation_only = true;
+        data.state.excluded_ship_id = Some(100);
+        assert_eq!(filtered_candidates(&data).len(), 29);
+
+        data.state.operation_only = false;
+        data.state.excluded_ship_id = None;
+        data.state.page = 4;
+        update_page(&mut data, ShipPageAction::Number(0));
+        assert_eq!(data.state.page, 1);
+        assert_eq!(candidate_conditions(&data).len(), 10);
+        update_page(&mut data, ShipPageAction::Last);
+        assert_eq!(data.state.page, 5);
+        assert_eq!(candidate_conditions(&data).len(), 10);
     }
 
     #[test]
@@ -658,6 +1105,32 @@ mod tests {
     }
 
     #[test]
+    fn composition_reentry_observation_keeps_running_deadline() {
+        let fleets = vec![
+            detect_nozaki(1, &[ship(10, NOZAKI_ID), ship(20, 1)]),
+            None,
+            None,
+            None,
+        ];
+        let started = reconcile_mechanism(
+            &MechanismTimer::default(),
+            fleets.clone(),
+            1_000,
+            SUPPLY_INTERVAL_MS,
+            SyncReason::Observe,
+        );
+        let reentered = reconcile_mechanism(
+            &started,
+            fleets,
+            60_000,
+            SUPPLY_INTERVAL_MS,
+            SyncReason::Observe,
+        );
+
+        assert_eq!(reentered.deadline_ms, started.deadline_ms);
+    }
+
+    #[test]
     fn due_port_refresh_starts_the_next_period() {
         let fleets = vec![
             detect_repair(1, &[ship(10, AKASHI_ID), ship(20, 1)]),
@@ -693,12 +1166,13 @@ mod tests {
     }
 
     #[test]
-    fn overlay_supports_both_timers_on_each_fleet() {
-        assert!(should_show(Screen::FleetComposition, Some(1), 2));
-        assert!(should_show(Screen::FleetComposition, Some(4), 1));
-        assert!(!should_show(Screen::FleetComposition, Some(5), 1));
-        assert!(!should_show(Screen::ShipSelection, Some(3), 1));
-        assert!(!should_show(Screen::FleetComposition, Some(3), 0));
+    fn fleet_status_is_visible_for_composition_ships() {
+        assert!(should_show(Screen::FleetComposition, Some(1), 6, 0));
+        assert!(should_show(Screen::FleetComposition, Some(4), 1, 0));
+        assert!(!should_show(Screen::FleetComposition, Some(5), 1, 0));
+        assert!(!should_show(Screen::ShipSelection, Some(3), 0, 0));
+        assert!(!should_show(Screen::ShipSelection, Some(3), 1, 0));
+        assert!(!should_show(Screen::FleetComposition, Some(3), 0, 0));
     }
 
     #[test]

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <style>
 *, *::before, *::after { box-sizing: border-box; }
-html, body, #timer-root {
+html, body, #status-root {
   width: 100%;
   height: 100%;
   margin: 0;
@@ -13,11 +13,60 @@ html, body, #timer-root {
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
 .timer-list {
-  width: 100%;
-  height: 100%;
+  position: absolute;
+  left: 360px;
+  top: 174px;
+  width: 220px;
+  height: 44px;
   display: flex;
   align-items: stretch;
   gap: 4px;
+}
+.condition-layer {
+  position: absolute;
+  inset: 0;
+}
+.cond-badge {
+  position: absolute;
+  width: 58px;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  background: rgba(31, 53, 57, 0.94);
+  border: 2px solid #9ed5d1;
+  border-radius: 12px;
+  box-shadow: 0 2px 7px rgba(0, 0, 0, 0.72);
+  font-size: 11px;
+  font-weight: 900;
+  line-height: 20px;
+  text-shadow: 0 1px 2px #000;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.cond-badge.sparkle {
+  color: #fff4c2;
+  background: rgba(117, 76, 8, 0.96);
+  border-color: #ffd45e;
+}
+.cond-badge.tired {
+  color: #fff1a8;
+  background: rgba(102, 75, 5, 0.96);
+  border-color: #e7bd35;
+}
+.cond-badge.red {
+  color: #ffe5e5;
+  background: rgba(112, 25, 25, 0.96);
+  border-color: #ff7979;
+}
+.cond-badge.candidate {
+  width: 23px;
+  height: 18px;
+  border-width: 1px;
+  border-radius: 11px;
+  font-size: 11px;
+  line-height: 16px;
 }
 .timer {
   width: 108px;
@@ -78,13 +127,26 @@ html, body, #timer-root {
 </style>
 </head>
 <body>
-<div id="timer-root"></div>
+<div id="status-root"></div>
 <script>
 (function() {
-  var root = document.getElementById("timer-root");
+  var root = document.getElementById("status-root");
   var timerData = [];
+  var condData = [];
+  var candidateCondData = [];
+  var candidateDeadline = 0;
+  var fleetDeadline = 0;
   var timerElements = [];
   var intervalId = null;
+  var condPositions = [
+    [607, 218], [1120, 218],
+    [607, 386], [1120, 386],
+    [607, 554], [1120, 554]
+  ];
+  var candidateCondPositions = Array.from({ length: 10 }, function(_, index) {
+    // Left gutter, before the in-fleet marker. Never cover names or level digits.
+    return [529, 232 + index * 43];
+  });
 
   function buildCards() {
     var list = document.createElement("div");
@@ -102,7 +164,50 @@ html, body, #timer-root {
       list.appendChild(card);
       return { card: card, value: value };
     });
-    root.replaceChildren(list);
+    var previous = root.querySelector(".timer-list");
+    if (previous) previous.remove();
+    root.appendChild(list);
+  }
+
+  function condClass(value) {
+    if (value >= 50) return "sparkle";
+    if (value < 30) return "red";
+    if (value < 40) return "tired";
+    return "normal";
+  }
+
+  function buildConditions() {
+    root.querySelectorAll(".condition-layer").forEach(function(previous) {
+      previous.remove();
+    });
+    var layer = document.createElement("div");
+    layer.className = "condition-layer";
+    condData.slice(0, 6).forEach(function(value, index) {
+      var position = condPositions[index];
+      if (!position) return;
+      var badge = document.createElement("div");
+      badge.className = "cond-badge " + condClass(value);
+      badge.style.left = position[0] + "px";
+      badge.style.top = position[1] + "px";
+      badge.textContent = "Cond " + value;
+      layer.appendChild(badge);
+    });
+    root.appendChild(layer);
+
+    var candidateLayer = document.createElement("div");
+    candidateLayer.className = "condition-layer";
+    candidateCondData.slice(0, 10).forEach(function(value, index) {
+      var position = candidateCondPositions[index];
+      var badge = document.createElement("div");
+      badge.className = "cond-badge candidate " + condClass(value);
+      badge.style.left = position[0] + "px";
+      badge.style.top = position[1] + "px";
+      badge.textContent = String(value);
+      badge.title = "COND " + value;
+      badge.setAttribute('aria-label', 'COND ' + value);
+      candidateLayer.appendChild(badge);
+    });
+    root.appendChild(candidateLayer);
   }
 
   function render() {
@@ -125,12 +230,35 @@ html, body, #timer-root {
     });
   }
 
-  window.showSupportTimers = function(data) {
-    timerData = Array.isArray(data) ? data.slice(0, 2) : [];
+  window.showFleetStatus = function(timers, conditions, candidateConditions, verifiedFleet) {
+    timerData = Array.isArray(timers) ? timers.slice(0, 2) : [];
+    condData = Array.isArray(conditions) ? conditions.slice(0, 6) : [];
+    candidateCondData = Array.isArray(candidateConditions) ? candidateConditions.slice(0, 10) : [];
+    candidateDeadline = candidateCondData.length ? Date.now()+800 : 0;
+    fleetDeadline = verifiedFleet && condData.length ? Date.now()+800 : 0;
     if (intervalId) clearInterval(intervalId);
     buildCards();
+    buildConditions();
     render();
     intervalId = setInterval(render, 250);
+  };
+  window.clearCandidateConditions = function() {
+    candidateCondData=[]; candidateDeadline=0;
+    root.querySelectorAll('.cond-badge.candidate').forEach(function(node){node.remove();});
+  };
+  function clearFleetConditions() {
+    condData=[]; fleetDeadline=0;
+    root.querySelectorAll('.cond-badge:not(.candidate)').forEach(function(node){node.remove();});
+  }
+  window.clearVisualConditions = function() {
+    window.clearCandidateConditions();
+    if(fleetDeadline) clearFleetConditions();
+  };
+  setInterval(function(){if(candidateDeadline && Date.now()>candidateDeadline)window.clearCandidateConditions();},100);
+  setInterval(function(){if(fleetDeadline && Date.now()>fleetDeadline)clearFleetConditions();},100);
+
+  window.showSupportTimers = function(timers) {
+    window.showFleetStatus(timers, condData, candidateCondData);
   };
 })();
 </script>

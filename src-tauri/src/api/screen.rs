@@ -42,6 +42,9 @@ fn from_api(endpoint: &str) -> Option<crate::ui_event::Screen> {
         | "/kcsapi/api_req_quest/stop"
         | "/kcsapi/api_req_quest/clearitemget" => Some(Screen::QuestList),
         "/kcsapi/api_get_member/mapinfo" => Some(Screen::SortieSelectChinjufu),
+        "/kcsapi/api_get_member/practice" | "/kcsapi/api_req_member/get_practice_enemyinfo" => {
+            Some(Screen::PracticeOpponentSelect)
+        }
         "/kcsapi/api_req_map/start"
         | "/kcsapi/api_req_map/next"
         | "/kcsapi/api_req_sortie/battle"
@@ -59,6 +62,7 @@ fn from_api(endpoint: &str) -> Option<crate::ui_event::Screen> {
         | "/kcsapi/api_req_sortie/battleresult"
         | "/kcsapi/api_req_combined_battle/battleresult" => Some(Screen::SortieInProgress),
         "/kcsapi/api_get_member/mission" => Some(Screen::ExpeditionSelect),
+        "/kcsapi/api_req_mission/result" => Some(Screen::ExpeditionResult),
         _ => None,
     }
 }
@@ -69,6 +73,7 @@ pub(crate) fn has_fleet_tabs(screen: crate::ui_event::Screen) -> bool {
     matches!(
         screen,
         Screen::FleetComposition
+            | Screen::FleetPresetDeployment
             | Screen::ShipSelection
             | Screen::ShipChangeConfirm
             | Screen::Resupply
@@ -76,7 +81,12 @@ pub(crate) fn has_fleet_tabs(screen: crate::ui_event::Screen) -> bool {
             | Screen::RemodelEquipmentSelect
             | Screen::RemodelEquipmentFilter
             | Screen::RemodelEquipmentConfirm
+            | Screen::RemodelEquipmentDeployment
+            | Screen::RemodelEquipmentRecord
+            | Screen::RemodelModernization
+            | Screen::RemodelModernizationMaterialSelect
             | Screen::ExpeditionFleetSelect
+            | Screen::SortieFleetSelect
     )
 }
 
@@ -164,7 +174,7 @@ pub(crate) fn update_from_api(app: &tauri::AppHandle, endpoint: &str) {
             );
         }
     }
-    crate::nozaki_timer::refresh_overlay(app);
+    crate::nozaki_timer::refresh_after_navigation(app);
 }
 
 #[cfg(test)]
@@ -198,6 +208,14 @@ mod tests {
         assert_eq!(
             from_api("/kcsapi/api_get_member/mapinfo"),
             Some(crate::ui_event::Screen::SortieSelectChinjufu)
+        );
+        assert_eq!(
+            from_api("/kcsapi/api_get_member/practice"),
+            Some(crate::ui_event::Screen::PracticeOpponentSelect)
+        );
+        assert_eq!(
+            from_api("/kcsapi/api_req_mission/result"),
+            Some(crate::ui_event::Screen::ExpeditionResult)
         );
     }
 
@@ -249,8 +267,28 @@ mod tests {
     #[test]
     fn composition_subscreens_preserve_selected_fleet() {
         assert!(has_fleet_tabs(crate::ui_event::Screen::FleetComposition));
+        assert!(has_fleet_tabs(
+            crate::ui_event::Screen::FleetPresetDeployment
+        ));
         assert!(has_fleet_tabs(crate::ui_event::Screen::ShipSelection));
         assert!(has_fleet_tabs(crate::ui_event::Screen::ShipChangeConfirm));
         assert!(!has_fleet_tabs(crate::ui_event::Screen::Homeport));
+
+        assert_eq!(
+            fleet_after_screen_change(
+                crate::ui_event::Screen::FleetComposition,
+                crate::ui_event::Screen::FleetPresetDeployment,
+                Some(3),
+            ),
+            Some(3)
+        );
+        assert_eq!(
+            fleet_after_screen_change(
+                crate::ui_event::Screen::FleetPresetDeployment,
+                crate::ui_event::Screen::FleetComposition,
+                Some(3),
+            ),
+            Some(3)
+        );
     }
 }

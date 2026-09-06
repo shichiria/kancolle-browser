@@ -21,6 +21,7 @@ mod quest_progress;
 mod senka;
 mod sensitive;
 mod settings;
+mod ship_selector;
 mod sortie_quest;
 mod ui_event;
 mod window_toggle;
@@ -67,6 +68,8 @@ pub struct OverlayPrefs {
     pub taiha_alert_enabled: AtomicBool,
     pub minimap_enabled: AtomicBool,
     pub battle_info_enabled: AtomicBool,
+    pub fleet_cond_enabled: AtomicBool,
+    pub support_timer_enabled: AtomicBool,
 }
 
 pub struct OverlayState {
@@ -76,6 +79,9 @@ pub struct OverlayState {
     pub exercise_notify_visible: AtomicBool,
     pub last_exercise_at_ms: std::sync::atomic::AtomicI64,
     pub(crate) support_timers: Mutex<nozaki_timer::SupportTimers>,
+    pub(crate) fleet_conds: Mutex<Vec<Vec<i32>>>,
+    pub(crate) ship_selection: Mutex<nozaki_timer::ShipSelectionData>,
+    pub(crate) selector: Mutex<ship_selector::Tracker>,
     pub support_timer_visible: AtomicBool,
     /// Formation hint window offset relative to game window inner position
     pub formation_hint_rect: Mutex<FormationHintRect>,
@@ -243,6 +249,8 @@ pub fn run() {
                 taiha_alert_enabled: AtomicBool::new(true),
                 minimap_enabled: AtomicBool::new(true),
                 battle_info_enabled: AtomicBool::new(true),
+                fleet_cond_enabled: AtomicBool::new(true),
+                support_timer_enabled: AtomicBool::new(true),
             },
             overlay: OverlayState {
                 last_battle_info: Mutex::new(None),
@@ -250,6 +258,9 @@ pub fn run() {
                 exercise_notify_visible: AtomicBool::new(false),
                 last_exercise_at_ms: std::sync::atomic::AtomicI64::new(0),
                 support_timers: Mutex::new(nozaki_timer::SupportTimers::default()),
+                fleet_conds: Mutex::new(vec![Vec::new(); 4]),
+                ship_selection: Mutex::new(nozaki_timer::ShipSelectionData::default()),
+                selector: Mutex::new(ship_selector::Tracker::default()),
                 support_timer_visible: AtomicBool::new(false),
                 formation_hint_rect: Mutex::new(FormationHintRect::default()),
                 game_zoom: Mutex::new(1.0),
@@ -325,6 +336,7 @@ pub fn run() {
             overlay::set_overlay_visible,
             overlay::dismiss_overlay,
             overlay::toggle_minimap,
+            overlay::set_minimap_enabled,
             overlay::get_minimap_enabled,
             overlay::move_minimap,
             overlay::resize_minimap,
@@ -336,6 +348,10 @@ pub fn run() {
             overlay::get_taiha_alert_enabled,
             overlay::set_battle_info_enabled,
             overlay::get_battle_info_enabled,
+            overlay::set_fleet_cond_enabled,
+            overlay::get_fleet_cond_enabled,
+            overlay::set_support_timer_enabled,
+            overlay::get_support_timer_enabled,
             commands::get_quest_progress,
             commands::update_quest_progress,
             commands::clear_quest_progress,
@@ -388,6 +404,14 @@ pub fn run() {
             );
             state.prefs.battle_info_enabled.store(
                 settings::restore_flag(&data_dir, settings::BATTLE_INFO_ENABLED, true),
+                Ordering::Relaxed,
+            );
+            state.prefs.fleet_cond_enabled.store(
+                settings::restore_flag(&data_dir, settings::FLEET_COND_ENABLED, true),
+                Ordering::Relaxed,
+            );
+            state.prefs.support_timer_enabled.store(
+                settings::restore_flag(&data_dir, settings::SUPPORT_TIMER_ENABLED, true),
                 Ordering::Relaxed,
             );
             if let Some(position) = settings::restore_json(&data_dir, settings::MINIMAP_POSITION) {

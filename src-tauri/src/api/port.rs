@@ -30,6 +30,7 @@ pub(super) fn process_start2(state: &mut models::GameStateInner, api_data: &mode
             models::MasterShipInfo {
                 name: s.api_name.clone(),
                 stype: s.api_stype,
+                sort_id: s.api_sort_id,
             },
         );
     }

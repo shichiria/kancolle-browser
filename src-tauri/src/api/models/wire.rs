@@ -44,6 +44,8 @@ pub struct MasterShip {
     pub api_name: String,
     #[serde(default)]
     pub api_stype: i32,
+    #[serde(default)]
+    pub api_sort_id: i32,
     #[serde(flatten)]
     _extra: serde_json::Value,
 }
@@ -141,6 +143,8 @@ pub struct PlayerShip {
     pub api_maxhp: i32,
     #[serde(default)]
     pub api_cond: i32,
+    #[serde(default)]
+    pub api_ndock_time: i64,
     #[serde(default)]
     pub api_fuel: i32,
     #[serde(default)]

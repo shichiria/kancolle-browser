@@ -311,6 +311,10 @@ fn create_clickthrough_window(
         .transparent(true)
         .always_on_top(true)
         .visible(false)
+        // A candidate badge must not steal foreground from the game: the
+        // passive recognizer intentionally stops when another window is active.
+        .focused(false)
+        .focusable(window_label != "nozaki-timer")
         .skip_taskbar(true)
         .inner_size(width, height)
         .build()
@@ -363,8 +367,8 @@ fn create_auxiliary_windows(app: &tauri::AppHandle) -> Result<(), String> {
             "nozaki-timer",
             "nozaki-timer-content",
             "nozaki-timer.html",
-            220.0,
-            44.0,
+            GAME_WIDTH,
+            GAME_HEIGHT,
         ),
     ] {
         create_clickthrough_window(app, window, webview, page, width, height)?;
@@ -666,8 +670,12 @@ mod tests {
 
         assert!(module.contains("\"nozaki-timer\""));
         assert!(module.contains("nozaki_timer::reposition_overlay"));
-        assert!(page.contains("window.showSupportTimers"));
+        assert!(page.contains("window.showFleetStatus"));
+        assert!(page.contains("Cond"));
         assert!(page.contains("母港更新待ち"));
+        assert!(module.contains(".focusable(window_label != \"nozaki-timer\")"));
+        let timer = include_str!("../nozaki_timer.rs");
+        assert!(timer.contains("SW_SHOWNOACTIVATE"));
     }
 
     #[test]
@@ -703,4 +711,22 @@ mod tests {
             &Url::parse("https://example.com/close?basket_service_type=freegame").unwrap()
         ));
     }
+}
+#[cfg(target_os = "windows")]
+pub(crate) fn capture_selector_image(
+    window: &tauri::Window<tauri::Wry>,
+) -> Result<image::RgbaImage, String> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetAncestor, GetForegroundWindow, GA_ROOT};
+    let hwnd = window.hwnd().map_err(|e| e.to_string())?.0;
+    if unsafe { GetAncestor(GetForegroundWindow(), GA_ROOT) } != hwnd {
+        return Err("Game is not foreground".into());
+    }
+    let image = platform::capture_game_image(window)?;
+    if image.width() < 600
+        || image.height() < 360
+        || (image.width() as f64 / image.height() as f64 - 1200.0 / 720.0).abs() > 0.01
+    {
+        return Err("Invalid game image geometry".into());
+    }
+    Ok(image.resize_exact(1200, 720, image::imageops::FilterType::Triangle).to_rgba8())
 }

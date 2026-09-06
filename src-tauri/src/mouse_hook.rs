@@ -68,7 +68,7 @@ mod inner {
     use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, GetClientRect, GetMessageW, SetWindowsHookExW, UnhookWindowsHookEx, HHOOK,
-        MSG, MSLLHOOKSTRUCT, WH_MOUSE_LL, WM_LBUTTONDOWN, WM_QUIT,
+        MSG, MSLLHOOKSTRUCT, WH_MOUSE_LL, WM_LBUTTONDOWN, WM_MOUSEWHEEL, WM_QUIT,
     };
 
     /// A click event detected within the game window.
@@ -78,6 +78,7 @@ mod inner {
         pub x: i32,
         /// Relative y within game window client area (physical pixels)
         pub y: i32,
+        pub wheel: bool,
     }
 
     /// Game window HWND to check bounds against.
@@ -102,7 +103,7 @@ mod inner {
         w_param: WPARAM,
         l_param: LPARAM,
     ) -> LRESULT {
-        if n_code >= 0 && w_param == WM_LBUTTONDOWN as usize {
+        if n_code >= 0 && (w_param == WM_LBUTTONDOWN as usize || w_param==WM_MOUSEWHEEL as usize) {
             let ptr = l_param as *const MSLLHOOKSTRUCT;
             if ptr.is_null() {
                 let hook = HOOK_HANDLE.load(Ordering::Relaxed) as HHOOK;
@@ -133,13 +134,17 @@ mod inner {
                     };
 
                     let now_ms = chrono::Utc::now().timestamp_millis();
+                    crate::ship_selector::signal_input();
                     let last = LAST_CLICK_MS.load(Ordering::Relaxed);
-                    if now_ms - last >= DEBOUNCE_MS {
-                        LAST_CLICK_MS.store(now_ms, Ordering::Relaxed);
+                    if w_param==WM_MOUSEWHEEL as usize || now_ms - last >= DEBOUNCE_MS {
+                        if w_param == WM_LBUTTONDOWN as usize {
+                            LAST_CLICK_MS.store(now_ms, Ordering::Relaxed);
+                        }
 
                         let click = GameClick {
                             x: game_x,
                             y: game_y,
+                            wheel:w_param==WM_MOUSEWHEEL as usize,
                         };
 
                         if let Ok(guard) = CLICK_TX.try_lock() {
@@ -257,6 +262,7 @@ fn screen_transition_from_event(event: &crate::ui_event::UiEvent) -> Option<Scre
     use crate::ui_event::{Screen, UiEvent};
     let (screen, label) = match event {
         UiEvent::StartGame => (Screen::Homeport, "母港".to_string()),
+        UiEvent::ReturnHomeport => (Screen::Homeport, "母港".to_string()),
         UiEvent::Navigate { target } | UiEvent::SideMenuClick { target } => {
             let screen = match target.as_str() {
                 "編成" => Screen::FleetComposition,
@@ -273,8 +279,7 @@ fn screen_transition_from_event(event: &crate::ui_event::UiEvent) -> Option<Scre
             let screen = match mode.as_str() {
                 "出撃" => Screen::SortieSelectChinjufu,
                 "遠征" => Screen::ExpeditionSelect,
-                // Practice selection has not been modeled yet.
-                "演習" => Screen::Unknown,
+                "演習" => Screen::PracticeOpponentSelect,
                 _ => Screen::Unknown,
             };
             (screen, mode.clone())
@@ -293,6 +298,12 @@ fn screen_transition_from_event(event: &crate::ui_event::UiEvent) -> Option<Scre
             };
             (screen, format!("海域選択-{}", area))
         }
+        UiEvent::SortieMapDecide => (Screen::SortieFleetSelect, "出撃-艦隊選択".to_string()),
+        UiEvent::SortieFleetBack => (
+            Screen::SortieSelectChinjufu,
+            "海域選択-鎮守府海域".to_string(),
+        ),
+        UiEvent::SortieStart => (Screen::SortieInProgress, "出撃中".to_string()),
         UiEvent::OpenAirBaseSupply => (
             Screen::AirBaseSupply1,
             "基地航空隊-第一基地航空隊".to_string(),
@@ -311,12 +322,31 @@ fn screen_transition_from_event(event: &crate::ui_event::UiEvent) -> Option<Scre
             "決定" => (Screen::ExpeditionFleetSelect, "遠征-艦隊選択".to_string()),
             _ => return None,
         },
+        UiEvent::FleetPresetOpen => (Screen::FleetPresetDeployment, "編成展開".to_string()),
+        UiEvent::FleetPresetAction { action, .. } if action == "展開" => {
+            (Screen::FleetComposition, "編成".to_string())
+        }
+        UiEvent::FleetPresetNavigate { action } if action == "戻る" => {
+            (Screen::FleetComposition, "編成".to_string())
+        }
         UiEvent::FleetChangeStart { .. } => (Screen::ShipSelection, "編成-艦船選択".to_string()),
         UiEvent::ShipSelect { .. } => (Screen::ShipChangeConfirm, "編成-変更確認".to_string()),
         UiEvent::FleetChangeConfirm => (Screen::FleetComposition, "編成".to_string()),
         UiEvent::RemodelEquipmentSlot { .. } => {
             (Screen::RemodelEquipmentSelect, "改装-装備選択".to_string())
         }
+        UiEvent::RemodelPresetOpen { mode } => {
+            let screen = if mode == "展開" {
+                Screen::RemodelEquipmentDeployment
+            } else {
+                Screen::RemodelEquipmentRecord
+            };
+            (screen, format!("改装-装備{}", mode))
+        }
+        UiEvent::RemodelPresetAction { action, .. } if action != "選択" => {
+            (Screen::Remodel, "改装".to_string())
+        }
+        UiEvent::RemodelPresetDone => (Screen::Remodel, "改装".to_string()),
         UiEvent::RemodelEquipmentFilterOpen => (
             Screen::RemodelEquipmentFilter,
             "改装-装備種別選択".to_string(),
@@ -329,6 +359,19 @@ fn screen_transition_from_event(event: &crate::ui_event::UiEvent) -> Option<Scre
             "改装-装備変更確認".to_string(),
         ),
         UiEvent::RemodelEquipmentChangeConfirm => (Screen::Remodel, "改装".to_string()),
+        UiEvent::RemodelModernizationAction { action } if action == "開く" => {
+            (Screen::RemodelModernization, "改装-近代化改修".to_string())
+        }
+        UiEvent::RemodelModernizationAction { action } if action == "キャンセル" => {
+            (Screen::Remodel, "改装".to_string())
+        }
+        UiEvent::RemodelModernizationMaterialOpen { .. } => (
+            Screen::RemodelModernizationMaterialSelect,
+            "改装-素材艦選択".to_string(),
+        ),
+        UiEvent::RemodelModernizationMaterialSelect { .. } => {
+            (Screen::RemodelModernization, "改装-近代化改修".to_string())
+        }
         UiEvent::RepairDockSelect { .. } => (Screen::RepairShipSelect, "入渠-艦船選択".to_string()),
         UiEvent::FactorySelect { mode } => {
             let screen = if mode == "開発" {
@@ -465,6 +508,9 @@ pub async fn consume_clicks(
     );
 
     while let Some(click) = rx.recv().await {
+        crate::ship_selector::invalidate(&app);
+        // A wheel changes picker pages, not the click-based screen navigator.
+        if click.wheel {continue;}
         // Read current screen from app state
         let current_screen = *crate::lock_or_recover(
             &app.state::<crate::AppState>().navigation.current_screen,
@@ -479,6 +525,7 @@ pub async fn consume_clicks(
 
         // Detect semantic UI event from screen + coordinates
         let event = crate::ui_event::detect_event(current_screen, click.x, click.y);
+        let ship_selection_changed = crate::nozaki_timer::update_ship_selection(&app, &event);
         let event_json = serde_json::to_string(&event).unwrap_or_default();
         let transition = screen_transition_from_event(&event);
         let screen_before = debug_screen_name(current_screen);
@@ -553,7 +600,7 @@ pub async fn consume_clicks(
                         );
                     }
                 }
-                crate::nozaki_timer::refresh_overlay(&app);
+                crate::nozaki_timer::refresh_after_navigation(&app);
             }
         }
 
@@ -589,6 +636,10 @@ pub async fn consume_clicks(
             // Emit unconditionally so the kantai window stays in sync even on
             // repeated clicks of the same tab.
             let _ = app.emit(crate::events::FLEET_VIEW_CHANGED, fleet);
+            crate::nozaki_timer::refresh_overlay(&app);
+        }
+
+        if ship_selection_changed && transition.is_none() {
             crate::nozaki_timer::refresh_overlay(&app);
         }
 
@@ -1201,13 +1252,13 @@ mod tests {
 
     #[cfg(target_os = "windows")]
     #[test]
-    fn unmodeled_destination_becomes_unknown() {
+    fn practice_destination_is_modeled() {
         let change = screen_transition_from_event(&UiEvent::SelectMode {
             mode: "演習".to_string(),
         })
         .unwrap();
-        assert_eq!(change.screen, Screen::Unknown);
-        assert_eq!(debug_screen_name(change.screen), "???");
+        assert_eq!(change.screen, Screen::PracticeOpponentSelect);
+        assert_eq!(debug_screen_name(change.screen), "PracticeOpponentSelect");
     }
 }
 

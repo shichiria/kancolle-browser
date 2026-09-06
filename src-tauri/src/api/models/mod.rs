@@ -26,6 +26,7 @@ use crate::sortie_quest::SortieQuestDef;
 pub struct MasterShipInfo {
     pub name: String,
     pub stype: i32,
+    pub sort_id: i32,
 }
 
 /// Information about an expedition/mission from master data
@@ -58,10 +59,12 @@ pub struct ShipInfo {
     pub ship_id: i32,
     pub name: String,
     pub stype: i32,
+    pub sort_id: i32,
     pub lv: i32,
     pub hp: i32,
     pub maxhp: i32,
     pub cond: i32,
+    pub ndock_time: i64,
     pub fuel: i32,
     pub bull: i32,
     /// Stats: [current_with_equip, base]. Index 0 = equipped value.

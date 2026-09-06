@@ -68,6 +68,17 @@ fn side_menu_hensei() {
 }
 
 #[test]
+fn homeport_side_menu_hensei_matches_observed_reentry_click() {
+    let event = detect_event(Screen::Homeport, 57, 251);
+    assert_eq!(
+        event,
+        UiEvent::SideMenuClick {
+            target: "編成".to_string()
+        }
+    );
+}
+
+#[test]
 fn side_menu_supply() {
     let event = detect_event(Screen::FleetComposition, 30, 315);
     assert_eq!(
@@ -238,7 +249,7 @@ fn observed_furniture_change_flow() {
         }
     );
     assert_eq!(
-        detect_event(Screen::FurnitureChange, 142, 128),
+        detect_event(Screen::FurnitureChange, 180, 128),
         UiEvent::FurnitureChangeCategory {
             category: "床".to_string()
         }
@@ -320,7 +331,7 @@ fn expedition_tab_hokutou() {
 
 #[test]
 fn expedition_tab_nanpou() {
-    let event = detect_event(Screen::ExpeditionSelect, 466, 706);
+    let event = detect_event(Screen::ExpeditionSelect, 500, 706);
     assert_eq!(
         event,
         UiEvent::ExpeditionTab {
@@ -342,13 +353,13 @@ fn expedition_tab_chubu() {
 
 #[test]
 fn expedition_select_row_1() {
-    let event = detect_event(Screen::ExpeditionSelect, 400, 185);
+    let event = detect_event(Screen::ExpeditionSelect, 200, 260);
     assert_eq!(event, UiEvent::ExpeditionSelect { row: 1 });
 }
 
 #[test]
 fn expedition_select_row_5() {
-    let event = detect_event(Screen::ExpeditionSelect, 400, 355);
+    let event = detect_event(Screen::ExpeditionSelect, 200, 440);
     assert_eq!(event, UiEvent::ExpeditionSelect { row: 5 });
 }
 
@@ -370,23 +381,19 @@ fn fleet_select_tab_3() {
 
 #[test]
 fn fleet_change_start_slot_2_right_side() {
-    // Slot 2 = right column, row 1 → change button on right half
-    let event = detect_event(Screen::FleetComposition, 900, 200);
+    let event = detect_event(Screen::FleetComposition, 1100, 320);
     assert_eq!(event, UiEvent::FleetChangeStart { slot: 2 });
 }
 
 #[test]
 fn fleet_ship_detail_slot_1() {
-    // Slot 1 = left column, row 1, left half. y must be below the fleet-tab
-    // strip (≤235) but within row 1 (160-290) and x outside fleet-tab x-range.
-    let event = detect_event(Screen::FleetComposition, 200, 260);
+    let event = detect_event(Screen::FleetComposition, 500, 320);
     assert_eq!(event, UiEvent::ShipDetail { slot: 1 });
 }
 
 #[test]
 fn fleet_change_empty_slot() {
-    // Empty slot "変更" button right edge
-    let event = detect_event(Screen::FleetComposition, 1100, 360);
+    let event = detect_event(Screen::FleetComposition, 1100, 480);
     assert_eq!(event, UiEvent::FleetChangeStart { slot: 4 });
 }
 
@@ -394,14 +401,19 @@ fn fleet_change_empty_slot() {
 
 #[test]
 fn ship_filter_change() {
-    let event = detect_event(Screen::ShipSelection, 1137, 195);
-    assert_eq!(event, UiEvent::ShipFilterChange);
+    let event = detect_event(Screen::ShipSelection, 1137, 169);
+    assert_eq!(
+        event,
+        UiEvent::ShipFilterChange {
+            filter: ShipFilter::Operation
+        }
+    );
 }
 
 #[test]
 fn ship_select_from_list() {
     let event = detect_event(Screen::ShipSelection, 700, 300);
-    assert_eq!(event, UiEvent::ShipSelect { row: 6 });
+    assert_eq!(event, UiEvent::ShipSelect { row: 2 });
 }
 
 #[test]
@@ -414,7 +426,7 @@ fn ship_change_confirm_button() {
 
 #[test]
 fn supply_fleet_select_1() {
-    let event = detect_event(Screen::Resupply, 90, 110);
+    let event = detect_event(Screen::Resupply, 220, 180);
     assert_eq!(event, UiEvent::SupplyFleetSelect { fleet: 1 });
 }
 
@@ -459,7 +471,7 @@ fn quest_filter_daily() {
 
 #[test]
 fn quest_select_row_2() {
-    let event = detect_event(Screen::QuestList, 600, 250);
+    let event = detect_event(Screen::QuestList, 600, 300);
     assert_eq!(event, UiEvent::QuestSelect { row: 2 });
 }
 
@@ -489,23 +501,51 @@ fn real_session_homeport_to_hensei() {
 
 #[test]
 fn real_session_fleet_change_start() {
-    // 15:16:46 x=1101 y=360 — clicked 変更 on empty slot in fleet composition
-    let event = detect_event(Screen::FleetComposition, 1101, 360);
+    // Recalibrated visible 4th-slot 変更 button.
+    let event = detect_event(Screen::FleetComposition, 1101, 480);
     assert_eq!(event, UiEvent::FleetChangeStart { slot: 4 });
 }
 
 #[test]
 fn real_session_ship_filter() {
-    // 15:16:49 x=1137 y=195 — clicked filter tab in ship selection
-    let event = detect_event(Screen::ShipSelection, 1137, 195);
-    assert_eq!(event, UiEvent::ShipFilterChange);
+    let event = detect_event(Screen::ShipSelection, 1137, 169);
+    assert_eq!(
+        event,
+        UiEvent::ShipFilterChange {
+            filter: ShipFilter::Operation
+        }
+    );
+}
+
+#[test]
+fn ship_selection_controls_preserve_filter_sort_and_page_actions() {
+    assert_eq!(
+        detect_event(Screen::ShipSelection, 890, 169),
+        UiEvent::ShipFilterChange {
+            filter: ShipFilter::Destroyer
+        }
+    );
+    assert_eq!(
+        detect_event(Screen::ShipSelection, 1137, 201),
+        UiEvent::ShipSort
+    );
+    assert_eq!(
+        detect_event(Screen::ShipSelection, 1174, 201),
+        UiEvent::ShipSort
+    );
+    assert_eq!(
+        detect_event(Screen::ShipSelection, 875, 680),
+        UiEvent::ShipListPage {
+            action: ShipPageAction::Number(2)
+        }
+    );
 }
 
 #[test]
 fn real_session_ship_select() {
     // 15:17:29 x=788 y=558 — clicked a ship in the list (綾波改二)
     let event = detect_event(Screen::ShipSelection, 788, 558);
-    assert_eq!(event, UiEvent::ShipSelect { row: 14 });
+    assert_eq!(event, UiEvent::ShipSelect { row: 8 });
 }
 
 #[test]
@@ -598,5 +638,118 @@ fn southwest_area_tab_is_not_airbase_supply() {
     assert_eq!(
         detect_event(Screen::SortieSelectWestern, 350, 610),
         UiEvent::UnknownClick { x: 350, y: 610 }
+    );
+}
+
+// ── 2026-08 reference implementation calibration ───────────────────
+
+#[test]
+fn homeport_uses_full_visible_button_ornaments() {
+    let samples = [
+        (230, 140, "編成"),
+        (120, 300, "補給"),
+        (410, 280, "改装"),
+        (200, 490, "入渠"),
+        (480, 620, "工廠"),
+    ];
+    for (x, y, target) in samples {
+        assert_eq!(
+            detect_event(Screen::Homeport, x, y),
+            UiEvent::Navigate {
+                target: target.to_string()
+            },
+            "full ornament at ({x}, {y})"
+        );
+    }
+}
+
+#[test]
+fn common_home_region_returns_from_child_screen() {
+    assert_eq!(
+        detect_event(Screen::FleetComposition, 100, 100),
+        UiEvent::ReturnHomeport
+    );
+}
+
+#[test]
+fn sortie_map_cards_and_decide_are_detected() {
+    assert_eq!(
+        detect_event(Screen::SortieSelectChinjufu, 470, 350),
+        UiEvent::SortieMapSelect { slot: 1 }
+    );
+    assert_eq!(
+        detect_event(Screen::SortieSelectChinjufu, 950, 680),
+        UiEvent::SortieMapDecide
+    );
+}
+
+#[test]
+fn expedition_native_rows_cover_the_eighth_row() {
+    assert_eq!(
+        detect_event(Screen::ExpeditionSelect, 200, 590),
+        UiEvent::ExpeditionSelect { row: 8 }
+    );
+}
+
+#[test]
+fn fleet_buttons_use_visible_detail_and_change_bounds() {
+    assert_eq!(
+        detect_event(Screen::FleetComposition, 420, 285),
+        UiEvent::ShipDetail { slot: 1 }
+    );
+    assert_eq!(
+        detect_event(Screen::FleetComposition, 1190, 690),
+        UiEvent::FleetChangeStart { slot: 6 }
+    );
+}
+
+#[test]
+fn ship_selection_native_rows_cover_ten_rows() {
+    assert_eq!(
+        detect_event(Screen::ShipSelection, 700, 640),
+        UiEvent::ShipSelect { row: 10 }
+    );
+}
+
+#[test]
+fn resupply_native_regions_cover_tabs_and_six_rows() {
+    assert_eq!(
+        detect_event(Screen::Resupply, 380, 210),
+        UiEvent::SupplyFleetSelect { fleet: 4 }
+    );
+    assert_eq!(
+        detect_event(Screen::Resupply, 800, 650),
+        UiEvent::SupplyShipToggle { row: 6 }
+    );
+}
+
+#[test]
+fn reference_only_subscreens_now_have_concrete_regions() {
+    assert_eq!(
+        detect_event(Screen::FleetPresetDeployment, 450, 600),
+        UiEvent::FleetPresetAction {
+            action: "展開".to_string(),
+            row: 5
+        }
+    );
+    assert_eq!(
+        detect_event(Screen::RemodelEquipmentDeployment, 200, 540),
+        UiEvent::RemodelPresetAction {
+            mode: "展開".to_string(),
+            action: "展開".to_string(),
+            column: 1
+        }
+    );
+    assert_eq!(
+        detect_event(Screen::RemodelModernization, 800, 300),
+        UiEvent::RemodelModernizationMaterialOpen { slot: 2 }
+    );
+}
+
+#[test]
+fn out_of_canvas_click_is_never_a_game_action() {
+    assert_eq!(
+        detect_event(Screen::Homeport, 100, -1),
+        UiEvent::UnknownClick { x: 100, y: -1 }
     );
 }

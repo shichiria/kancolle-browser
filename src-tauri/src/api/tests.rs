@@ -1456,6 +1456,7 @@ mod suite2_data_transformation {
         let master = models::MasterShipInfo {
             name: "島風".to_string(),
             stype: 2,
+            sort_id: 100,
         };
 
         let info = ship::build_ship_info(&player_ship, Some(&master));

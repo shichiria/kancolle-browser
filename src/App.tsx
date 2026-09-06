@@ -23,6 +23,7 @@ import { KantaiView } from "./components/kantai";
 import { QuestTab } from "./components/quests";
 import { DebugTab } from "./components/debug";
 import { EventTab } from "./components/event";
+import { OverlaySettingsTab } from "./components/overlay-settings";
 
 // View mode is decided once at startup from the Tauri window label.
 // Each window loads the same React bundle; the label distinguishes them.
@@ -388,9 +389,15 @@ function App() {
           装備
         </button>
         <button
+          className={`tab-btn ${activeTab === "overlay" ? "active" : ""}`}
+          onClick={() => setActiveTab("overlay")}
+          style={{ marginLeft: "auto" }}
+        >
+          オーバーレイ
+        </button>
+        <button
           className={`tab-btn ${activeTab === "debug" ? "active" : ""}`}
           onClick={() => setActiveTab("debug")}
-          style={{ marginLeft: "auto" }}
         >
           🐛 Debug
         </button>
@@ -430,6 +437,7 @@ function App() {
         {activeTab === "equips" && (
           <EquipListTab portDataVersion={portDataVersion} />
         )}
+        {activeTab === "overlay" && <OverlaySettingsTab />}
         {activeTab === "debug" && <DebugTab />}
         {activeTab === "options" && (
           <SettingsTab
