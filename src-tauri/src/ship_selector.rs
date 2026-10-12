@@ -134,7 +134,7 @@ pub(crate) fn mark_visible(visible: bool) {
 }
 pub(crate) fn signal_input() {
     INPUT_REVISION.fetch_add(1, AtomicOrdering::SeqCst);
-    // Queue hiding our own click-through window before forwarding the input.
+    // Hide only volatile row labels before forwarding input; the timer has its own HWND.
     // No screenshot/IPC/lock is allowed inside WH_MOUSE_LL.
     #[cfg(target_os = "windows")]
     if CANDIDATES_VISIBLE.swap(false, AtomicOrdering::SeqCst) {
@@ -153,7 +153,7 @@ pub(crate) fn invalidate(app: &tauri::AppHandle) {
     signal_input();
     let state = app.state::<crate::AppState>();
     *crate::lock_or_recover(&state.overlay.selector, "selector") = Tracker::default();
-    if let Some(view) = app.get_webview("nozaki-timer-content") {
+    if let Some(view) = app.get_webview("fleet-status-content") {
         let _ = view.eval("window.clearVisualConditions ? window.clearVisualConditions() : (window.clearCandidateConditions && window.clearCandidateConditions())");
     }
 }
@@ -401,7 +401,7 @@ pub(crate) fn rows(
 #[cfg(target_os = "windows")]
 pub(crate) fn start(app: tauri::AppHandle) {
     OVERLAY_HWND.store(
-        app.get_window("nozaki-timer")
+        app.get_window("fleet-status")
             .and_then(|w| w.hwnd().ok())
             .map(|h| h.0)
             .unwrap_or(std::ptr::null_mut()),

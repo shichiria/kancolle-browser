@@ -145,6 +145,7 @@ fn create_game_window(app: &tauri::AppHandle) -> Result<Window<Wry>, String> {
     let height = GAME_HEIGHT + CONTROL_BAR_HEIGHT + MACOS_TITLEBAR_HEIGHT;
     WindowBuilder::new(app, "game")
         .title("KanColle")
+        .focused(false)
         .inner_size(width, height)
         .min_inner_size(
             GAME_WIDTH * 0.5,
@@ -307,14 +308,15 @@ fn create_clickthrough_window(
 ) -> Result<(), String> {
     info!("Creating {window_label} window");
     let window = WindowBuilder::new(app, window_label)
+        .title(window_label)
         .decorations(false)
+        .shadow(false)
         .transparent(true)
         .always_on_top(true)
         .visible(false)
-        // A candidate badge must not steal foreground from the game: the
-        // passive recognizer intentionally stops when another window is active.
+        // Passive overlays must never activate, including during background recognition.
         .focused(false)
-        .focusable(window_label != "nozaki-timer")
+        .focusable(!matches!(window_label, "nozaki-timer" | "fleet-status"))
         .skip_taskbar(true)
         .inner_size(width, height)
         .build()
@@ -366,6 +368,13 @@ fn create_auxiliary_windows(app: &tauri::AppHandle) -> Result<(), String> {
         (
             "nozaki-timer",
             "nozaki-timer-content",
+            "nozaki-timer.html",
+            GAME_WIDTH,
+            GAME_HEIGHT,
+        ),
+        (
+            "fleet-status",
+            "fleet-status-content",
             "nozaki-timer.html",
             GAME_WIDTH,
             GAME_HEIGHT,
@@ -461,6 +470,7 @@ pub(crate) async fn close_game_window(app: tauri::AppHandle) -> Result<(), Strin
         "expedition-notify",
         "exercise-notify",
         "nozaki-timer",
+        "fleet-status",
     ] {
         if let Some(window) = app.get_window(label) {
             if let Err(error) = window.close() {
@@ -687,7 +697,7 @@ mod tests {
         assert!(page.contains("window.showFleetStatus"));
         assert!(page.contains("Cond"));
         assert!(page.contains("母港更新待ち"));
-        assert!(module.contains(".focusable(window_label != \"nozaki-timer\")"));
+        assert!(module.contains(".focusable(!matches!(window_label, \"nozaki-timer\" | \"fleet-status\"))"));
         let timer = include_str!("../nozaki_timer.rs");
         assert!(timer.contains("SW_SHOWNOACTIVATE"));
     }
@@ -730,10 +740,10 @@ mod tests {
 pub(crate) fn capture_selector_image(
     window: &tauri::Window<tauri::Wry>,
 ) -> Result<image::RgbaImage, String> {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetAncestor, GetForegroundWindow, GA_ROOT};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
     let hwnd = window.hwnd().map_err(|e| e.to_string())?.0;
-    if unsafe { GetAncestor(GetForegroundWindow(), GA_ROOT) } != hwnd {
-        return Err("Game is not foreground".into());
+    if unsafe { IsIconic(hwnd) != 0 || IsWindowVisible(hwnd) == 0 } {
+        return Err("Game is minimized or hidden".into());
     }
     let image = platform::capture_game_image(window)?;
     if image.width() < 600

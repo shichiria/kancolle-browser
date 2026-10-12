@@ -754,9 +754,6 @@ pub(crate) fn refresh_after_navigation(app: &tauri::AppHandle) {
 
 fn position_overlay(app: &tauri::AppHandle) -> Result<(), String> {
     let game_window = app.get_window("game").ok_or("Game window not found")?;
-    let timer_window = app
-        .get_window("nozaki-timer")
-        .ok_or("Support timer window not found")?;
     let inner_pos = game_window.inner_position().map_err(|e| e.to_string())?;
     let scale = game_window.scale_factor().unwrap_or(1.0);
     let zoom = *crate::lock_or_recover(&app.state::<AppState>().overlay.game_zoom, "game_zoom");
@@ -768,20 +765,18 @@ fn position_overlay(app: &tauri::AppHandle) -> Result<(), String> {
     let width = (GAME_WIDTH * zoom * scale).round().max(1.0) as u32;
     let height = (GAME_HEIGHT * zoom * scale).round().max(1.0) as u32;
 
-    timer_window
-        .set_position(tauri::PhysicalPosition::new(
-            inner_pos.x + dx,
-            inner_pos.y + dy,
-        ))
-        .map_err(|e| e.to_string())?;
-    timer_window
-        .set_size(tauri::PhysicalSize::new(width, height))
-        .map_err(|e| e.to_string())?;
-    if let Some(webview) = app.get_webview("nozaki-timer-content") {
-        webview
-            .set_size(tauri::PhysicalSize::new(width, height))
+    for (window_label, webview_label) in [
+        ("nozaki-timer", "nozaki-timer-content"),
+        ("fleet-status", "fleet-status-content"),
+    ] {
+        let window = app.get_window(window_label).ok_or("Overlay window not found")?;
+        window.set_position(tauri::PhysicalPosition::new(inner_pos.x + dx, inner_pos.y + dy))
             .map_err(|e| e.to_string())?;
-        webview.set_zoom(zoom).map_err(|e| e.to_string())?;
+        window.set_size(tauri::PhysicalSize::new(width, height)).map_err(|e| e.to_string())?;
+        if let Some(webview) = app.get_webview(webview_label) {
+            webview.set_size(tauri::PhysicalSize::new(width, height)).map_err(|e| e.to_string())?;
+            webview.set_zoom(zoom).map_err(|e| e.to_string())?;
+        }
     }
     Ok(())
 }
@@ -793,24 +788,25 @@ fn show_overlay(
     candidate_conditions: &[i32],
     verified_fleet: bool,
 ) -> Result<(), String> {
+    position_overlay(app)?;
+    show_timer_layer(app, timers)?;
     let candidate_revision = crate::ship_selector::input_revision();
     if !candidate_conditions.is_empty()
         && crate::lock_or_recover(&app.state::<AppState>().overlay.selector, "selector").conditions() != candidate_conditions
     {
-        hide_overlay(app);
+        hide_visual_overlay(app);
         return Ok(());
     }
     if verified_fleet && crate::lock_or_recover(&app.state::<AppState>().overlay.selector,"selector")
         .fleet_view().map(|view| view.rows.iter().map(|row| row.cond).collect::<Vec<_>>()).as_deref() != Some(conditions) {
-        hide_overlay(app);
+        hide_visual_overlay(app);
         return Ok(());
     }
     crate::ship_selector::mark_visible(!candidate_conditions.is_empty() || verified_fleet);
-    position_overlay(app)?;
     let webview = app
-        .get_webview("nozaki-timer-content")
+        .get_webview("fleet-status-content")
         .ok_or("Support timer webview not found")?;
-    let data = serde_json::to_string(timers).map_err(|e| e.to_string())?;
+    let data = serde_json::to_string(&[] as &[OverlayTimer]).map_err(|e| e.to_string())?;
     let conds = serde_json::to_string(conditions).map_err(|e| e.to_string())?;
     let candidate_conds = serde_json::to_string(candidate_conditions).map_err(|e| e.to_string())?;
     webview
@@ -818,7 +814,7 @@ fn show_overlay(
             "window.showFleetStatus({data}, {conds}, {candidate_conds}, {verified_fleet})"
         ))
         .map_err(|e| e.to_string())?;
-    let window = app.get_window("nozaki-timer")
+    let window = app.get_window("fleet-status")
         .ok_or("Support timer window not found")?;
     window
         .show()
@@ -837,7 +833,7 @@ fn show_overlay(
         }
     }
     if (!candidate_conditions.is_empty() || verified_fleet) && candidate_revision != crate::ship_selector::input_revision() {
-        hide_overlay(app);
+        hide_visual_overlay(app);
         return Ok(());
     }
     app.state::<AppState>()
@@ -847,8 +843,32 @@ fn show_overlay(
     Ok(())
 }
 
-fn hide_overlay(app: &tauri::AppHandle) {
+// Timer visibility is independent of short-lived recognition revisions.
+fn show_timer_layer(app: &tauri::AppHandle, timers: &[OverlayTimer]) -> Result<(), String> {
+    let window = app.get_window("nozaki-timer").ok_or("Timer window not found")?;
+    if timers.is_empty() {
+        window.hide().map_err(|e| e.to_string())?;
+    } else {
+        let data = serde_json::to_string(timers).map_err(|e| e.to_string())?;
+        app.get_webview("nozaki-timer-content").ok_or("Timer webview not found")?
+            .eval(format!("window.showFleetStatus({data}, [], [], false)"))
+            .map_err(|e| e.to_string())?;
+        window.show().map_err(|e| e.to_string())?;
+    }
+    app.state::<AppState>().overlay.support_timer_visible
+        .store(!timers.is_empty(), std::sync::atomic::Ordering::Relaxed);
+    Ok(())
+}
+
+fn hide_visual_overlay(app: &tauri::AppHandle) {
     crate::ship_selector::mark_visible(false);
+    if let Some(window) = app.get_window("fleet-status") {
+        let _ = window.hide();
+    }
+}
+
+fn hide_overlay(app: &tauri::AppHandle) {
+    hide_visual_overlay(app);
     if let Some(window) = app.get_window("nozaki-timer") {
         let _ = window.hide();
     }

@@ -138,6 +138,7 @@ html, body, #status-root {
   var fleetDeadline = 0;
   var timerElements = [];
   var intervalId = null;
+  var renderedStatus = null;
   var condPositions = [
     [607, 218], [1120, 218],
     [607, 386], [1120, 386],
@@ -236,18 +237,21 @@ html, body, #status-root {
     candidateCondData = Array.isArray(candidateConditions) ? candidateConditions.slice(0, 10) : [];
     candidateDeadline = candidateCondData.length ? Date.now()+800 : 0;
     fleetDeadline = verifiedFleet && condData.length ? Date.now()+800 : 0;
-    if (intervalId) clearInterval(intervalId);
-    buildCards();
-    buildConditions();
+    var status = JSON.stringify([timerData, condData, candidateCondData]);
+    if (status !== renderedStatus) {
+      buildCards();
+      buildConditions();
+      renderedStatus = status;
+    }
     render();
-    intervalId = setInterval(render, 250);
+    if (!intervalId) intervalId = setInterval(render, 250);
   };
   window.clearCandidateConditions = function() {
-    candidateCondData=[]; candidateDeadline=0;
+    candidateCondData=[]; candidateDeadline=0; renderedStatus=null;
     root.querySelectorAll('.cond-badge.candidate').forEach(function(node){node.remove();});
   };
   function clearFleetConditions() {
-    condData=[]; fleetDeadline=0;
+    condData=[]; fleetDeadline=0; renderedStatus=null;
     root.querySelectorAll('.cond-badge:not(.candidate)').forEach(function(node){node.remove();});
   }
   window.clearVisualConditions = function() {
