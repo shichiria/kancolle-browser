@@ -48,7 +48,9 @@ window.buildEquipmentBonusTemplates = async function(controlsOnly=false) {
   const masters=data.equipment.map(e=>app.model.slot.getMst(e.id));
   const selector={items:{},ships:{},filters:[],set_mode:modes.SET,unset_mode:modes.UNSET,set_types:app.model.slot.getEquipTypeAll().map(e=>e.id)};
   for(const e of masters) selector.items[e.mstID]={kind:e.equipType,sort:e.equipTypeSp,filter:e.equipTypeForFilter,equip:e.mstID===467?95:e.equipTypeSp};
-  // This is the complete normal-slot exception table in the pinned client.
+  // The complete normal-slot exception table of the client this pack is built
+  // for. It is re-read from SlotUtil.excludeEquipList whenever the client
+  // changes; the check below fails for owned ships if the table is stale.
   function exclusions(id,slot) {
     if([553,554].includes(id)&&slot>=2)return [2,3];
     if([622,623,624].includes(id)&&slot===3)return [1,2,5,22];
@@ -56,6 +58,13 @@ window.buildEquipmentBonusTemplates = async function(controlsOnly=false) {
     if([662,663,668].includes(id)&&slot===3)return [5];
     if([968,963].includes(id)&&slot===3)return [1,5,13];
     if(id===978&&slot===2)return [2];
+    // Added by the 2026-12 client (SlotUtil.excludeEquipList).
+    if([961,1035].includes(id)&&slot===3)return [1,5];
+    if([743,744,745].includes(id)&&slot===3)return selector.set_types.filter(t=>![21,43].includes(t));
+    if(id===1071&&[3,4].includes(slot))return [1,2,5,10,11,45];
+    if([748,749].includes(id)&&[3,4].includes(slot))return selector.set_types.filter(t=>![11,18,19,21,43,46].includes(t));
+    if(id===753&&[3,4].includes(slot))return [1,2,10,11,13,22,24,45,46];
+    if([750,751,752].includes(id)&&slot===3)return [1,2,5,13,22,24,46];
     return [];
   }
   for(const ship of data.ships) {
