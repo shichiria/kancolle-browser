@@ -33,4 +33,16 @@ window.showFleetStatus([], [49], []);now+=1000;for(const tick of intervals.value
 assert.equal(badges().length,1,'legacy non-visual fleet badges retain their existing behavior');
 window.showFleetStatus([],[],[85,20]);assert.equal(root.querySelectorAll('.cond-badge.candidate').length,2);
 window.clearVisualConditions();assert.equal(root.querySelectorAll('.cond-badge.candidate').length,0);
-console.log('PASS: six-to-five badge replacement, seventh ship position, input invalidation, expiry, legacy and candidate compatibility');
+const stars=()=>root.querySelectorAll('.equipment-bonus-star');
+window.showEquipmentBonusStars([{row:0,tier:'large',score:10,reference:'akashi-list'},{row:9,tier:'small',score:7},{row:-1},{row:10},{row:1.5}]);
+assert.equal(stars().length,2);assert.equal(stars()[0].textContent,'★');
+assert.equal(stars()[0].style.left,'530px');assert.equal(stars()[1].style.top,'612px');
+assert.match(stars()[0].style.cssText,/pointer-events:none/);
+assert.equal(stars()[0].style.fontSize,'23px');assert.equal(stars()[1].style.fontSize,'14px');
+assert.match(stars()[0].title,/大★.*10.*akashi-list/);assert.match(stars()[1].title,/小★.*7/);
+window.showEquipmentBonusStars([{row:3}]);assert.equal(stars().length,1);assert.equal(stars()[0].style.top,'342px');
+assert.equal(stars()[0].style.fontSize,'14px','legacy or unknown tiers must not claim a highest rating');
+window.clearVisualConditions();assert.equal(stars().length,0);
+window.showEquipmentBonusStars([{row:0}]);now+=801;for(const tick of intervals.values())tick();assert.equal(stars().length,0);
+window.showEquipmentBonusStars(null);assert.equal(stars().length,0);
+console.log('PASS: COND compatibility; bonus star position, input invalidation, replacement, expiry and click-through');

@@ -257,7 +257,28 @@ html, body, #status-root {
   window.clearVisualConditions = function() {
     window.clearCandidateConditions();
     if(fleetDeadline) clearFleetConditions();
+    window.clearEquipmentBonusStars();
   };
+  var bonusDeadline=0;
+  window.clearEquipmentBonusStars=function(){bonusDeadline=0;root.querySelectorAll('.equipment-bonus-star').forEach(function(node){node.remove();});};
+  window.showEquipmentBonusStars=function(stars){
+    window.clearEquipmentBonusStars();
+    if(!Array.isArray(stars))return;
+    stars.slice(0,10).forEach(function(star){
+      if(!Number.isInteger(star.row)||star.row<0||star.row>=10)return;
+      var badge=document.createElement('div');badge.className='equipment-bonus-star';badge.textContent='★';
+      var large=star.tier==='large';
+      badge.style.cssText='position:absolute;color:#ffdc65;background:rgba(30,28,20,.85);border:1px solid #d8ad43;border-radius:50%;width:22px;height:22px;line-height:22px;text-align:center;pointer-events:none;text-shadow:0 1px 2px #000';
+      badge.style.fontSize=large?'23px':'14px';badge.style.fontWeight=large?'900':'normal';
+      badge.style.left='530px';badge.style.top=(207+45*star.row)+'px';
+      var label=large?'大★：同種の所持装備の最高補正スコアの80%以上':'小★：プラスの装備ボーナスあり';
+      if(Number.isInteger(star.score))label+='（補正合計 '+star.score+'）';
+      if(star.reference)label+=' / '+star.reference;
+      badge.title=label;badge.setAttribute('aria-label',label);root.appendChild(badge);
+    });
+    bonusDeadline=stars.length?Date.now()+800:0;
+  };
+  setInterval(function(){if(bonusDeadline && Date.now()>bonusDeadline)window.clearEquipmentBonusStars();},100);
   setInterval(function(){if(candidateDeadline && Date.now()>candidateDeadline)window.clearCandidateConditions();},100);
   setInterval(function(){if(fleetDeadline && Date.now()>fleetDeadline)clearFleetConditions();},100);
 

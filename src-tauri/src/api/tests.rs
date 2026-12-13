@@ -1133,6 +1133,44 @@ mod b03_powerup {
             "Flag should be 0 or 1"
         );
     }
+
+    // Expected values come from the captured request: one material ship,
+    // api_slot_dest_flag=0 (the client keeps its equipment only for 0).
+    #[test]
+    fn powerup_reports_consumed_ships_and_equipment_policy() {
+        let fixture = load_fixture("api_req_kaisou_powerup.json");
+        let json = serde_json::to_string(response_body(&fixture)).unwrap();
+        match parse::parse(
+            "/kcsapi/api_req_kaisou/powerup",
+            &json,
+            request_body_str(&fixture),
+        ) {
+            parse::ParsedApi::Powerup {
+                consumed,
+                keep_equipment,
+                ..
+            } => {
+                assert_eq!(consumed, vec![160229]);
+                assert!(keep_equipment);
+            }
+            _ => panic!("powerup was not parsed"),
+        }
+        match parse::parse(
+            "/kcsapi/api_req_kaisou/powerup",
+            &json,
+            "api_id=1&api_id_items=7%2C8&api_slot_dest_flag=1",
+        ) {
+            parse::ParsedApi::Powerup {
+                consumed,
+                keep_equipment,
+                ..
+            } => {
+                assert_eq!(consumed, vec![7, 8]);
+                assert!(!keep_equipment);
+            }
+            _ => panic!("powerup was not parsed"),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1219,6 +1257,101 @@ mod b07_destroyship {
             .and_then(|s| s.parse().ok())
             .unwrap_or(0);
         assert!(ship_id > 0, "Ship ID should be positive");
+    }
+
+    // The captured request scraps eight ships at once with equipment kept.
+    #[test]
+    fn batch_destroyship_reports_every_ship() {
+        let fixture = load_fixture("api_req_kousyou_destroyship.json");
+        let json = serde_json::to_string(response_body(&fixture)).unwrap();
+        match parse::parse(
+            "/kcsapi/api_req_kousyou/destroyship",
+            &json,
+            request_body_str(&fixture),
+        ) {
+            parse::ParsedApi::DestroyShip {
+                ship_ids,
+                keep_equipment,
+            } => {
+                assert_eq!(
+                    ship_ids,
+                    vec![160237, 160235, 160236, 160234, 160233, 160232, 160231, 160218]
+                );
+                assert!(keep_equipment);
+            }
+            _ => panic!("destroyship was not parsed"),
+        }
+    }
+
+    #[test]
+    fn consumed_ships_leave_no_phantom_ships_fleet_members_or_destroyed_items() {
+        let ship = |slot: Vec<i32>, slot_ex: i32| models::ShipInfo {
+            ship_id: 1,
+            name: "material".into(),
+            stype: 2,
+            sort_id: 1,
+            lv: 1,
+            hp: 10,
+            maxhp: 10,
+            cond: 49,
+            ndock_time: 0,
+            fuel: 0,
+            bull: 0,
+            firepower: 0,
+            torpedo: 0,
+            aa: 0,
+            armor: 0,
+            asw: 0,
+            evasion: 0,
+            los: 0,
+            luck: 0,
+            locked: false,
+            slot_num: slot.len() as i32,
+            slot,
+            slot_ex,
+            soku: 10,
+            sally_area: 0,
+        };
+        let build = || {
+            let mut state = models::GameStateInner::default();
+            state.profile.ships.insert(1, ship(vec![11, -1], 12));
+            state.profile.ships.insert(2, ship(vec![21], -1));
+            state.profile.ships.insert(3, ship(vec![31], -1));
+            state.profile.fleets = vec![vec![3, 1], vec![2]];
+            for id in [11, 12, 21, 31] {
+                state.profile.slotitems.insert(
+                    id,
+                    models::PlayerSlotItem {
+                        item_id: id,
+                        slotitem_id: 1,
+                        level: 0,
+                        alv: None,
+                        locked: false,
+                    },
+                );
+            }
+            state
+        };
+        let mut destroyed = build();
+        ship::remove_consumed_ships(&mut destroyed, &[1, 2, 999], false);
+        assert_eq!(
+            destroyed.profile.ships.keys().copied().collect::<Vec<_>>(),
+            [3]
+        );
+        assert_eq!(destroyed.profile.fleets, vec![vec![3], vec![]]);
+        let mut items = destroyed
+            .profile
+            .slotitems
+            .keys()
+            .copied()
+            .collect::<Vec<_>>();
+        items.sort_unstable();
+        assert_eq!(items, [31]);
+
+        let mut kept = build();
+        ship::remove_consumed_ships(&mut kept, &[1, 2], true);
+        assert_eq!(kept.profile.ships.len(), 1);
+        assert_eq!(kept.profile.slotitems.len(), 4);
     }
 }
 

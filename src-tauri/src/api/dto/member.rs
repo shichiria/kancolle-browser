@@ -164,6 +164,18 @@ pub struct ApiMissionResultResponse {
 #[derive(Debug, Deserialize)]
 pub struct DestroyShipReq {
     pub api_ship_id: String, // can be comma-separated for batch
+    /// 0 keeps the ships' equipment (the client then applies api_unset_list).
+    #[serde(default)]
+    pub api_slot_dest_flag: Option<i32>,
+}
+
+/// Request for api_req_kaisou/powerup
+#[derive(Debug, Deserialize)]
+pub struct PowerupReq {
+    pub api_id_items: String, // comma-separated material ship instance IDs
+    /// 0 keeps the material ships' equipment; any other value destroys it.
+    #[serde(default)]
+    pub api_slot_dest_flag: Option<i32>,
 }
 
 /// Request for api_req_kousyou/destroyitem2

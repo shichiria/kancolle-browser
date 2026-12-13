@@ -6,6 +6,8 @@ mod commands;
 mod cookie;
 mod diagnostics;
 mod drive_sync;
+mod equipment_bonus;
+mod equipment_selector;
 mod events;
 mod expedition;
 mod game_window;
@@ -69,6 +71,7 @@ pub struct OverlayPrefs {
     pub minimap_enabled: AtomicBool,
     pub battle_info_enabled: AtomicBool,
     pub fleet_cond_enabled: AtomicBool,
+    pub equipment_bonus_enabled: AtomicBool,
     pub support_timer_enabled: AtomicBool,
 }
 
@@ -250,6 +253,7 @@ pub fn run() {
                 minimap_enabled: AtomicBool::new(true),
                 battle_info_enabled: AtomicBool::new(true),
                 fleet_cond_enabled: AtomicBool::new(true),
+                equipment_bonus_enabled: AtomicBool::new(true),
                 support_timer_enabled: AtomicBool::new(true),
             },
             overlay: OverlayState {
@@ -350,6 +354,8 @@ pub fn run() {
             overlay::get_battle_info_enabled,
             overlay::set_fleet_cond_enabled,
             overlay::get_fleet_cond_enabled,
+            overlay::set_equipment_bonus_enabled,
+            overlay::get_equipment_bonus_enabled,
             overlay::set_support_timer_enabled,
             overlay::get_support_timer_enabled,
             commands::get_quest_progress,
@@ -416,6 +422,10 @@ pub fn run() {
             );
             state.prefs.fleet_cond_enabled.store(
                 settings::restore_flag(&data_dir, settings::FLEET_COND_ENABLED, true),
+                Ordering::Relaxed,
+            );
+            state.prefs.equipment_bonus_enabled.store(
+                settings::restore_flag(&data_dir, settings::EQUIPMENT_BONUS_ENABLED, true),
                 Ordering::Relaxed,
             );
             state.prefs.support_timer_enabled.store(

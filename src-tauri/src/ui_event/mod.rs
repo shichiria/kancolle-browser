@@ -969,6 +969,13 @@ fn detect_remodel_preset(x: i32, y: i32, mode: &str) -> UiEvent {
 }
 
 fn detect_remodel_equipment_select(x: i32, y: i32) -> UiEvent {
+    // Original TaskChoiceSlotItem BackArea: clicking the dark left detail
+    // panel closes the picker. Do not retain the previous slot context.
+    if (150..=495).contains(&x) && (145..=710).contains(&y) {
+        return UiEvent::Navigate {
+            target: "改装".to_string(),
+        };
+    }
     if ((1070..=1200).contains(&x) || (590..=910).contains(&x)) && (145..=190).contains(&y) {
         return UiEvent::RemodelEquipmentFilterOpen;
     }
@@ -981,6 +988,11 @@ fn detect_remodel_equipment_select(x: i32, y: i32) -> UiEvent {
 }
 
 fn detect_remodel_equipment_filter(x: i32, y: i32) -> UiEvent {
+    if (150..=495).contains(&x) && (145..=710).contains(&y) {
+        return UiEvent::Navigate {
+            target: "改装".to_string(),
+        };
+    }
     if (775..=855).contains(&x) && (180..=670).contains(&y) {
         UiEvent::RemodelEquipmentCategorySelect
     } else {
@@ -989,6 +1001,11 @@ fn detect_remodel_equipment_filter(x: i32, y: i32) -> UiEvent {
 }
 
 fn detect_remodel_equipment_confirm(x: i32, y: i32) -> UiEvent {
+    if (150..=495).contains(&x) && (145..=710).contains(&y) {
+        return UiEvent::Navigate {
+            target: "改装".to_string(),
+        };
+    }
     if (980..=1175).contains(&x) && (625..=710).contains(&y) {
         UiEvent::RemodelEquipmentChangeConfirm
     } else {

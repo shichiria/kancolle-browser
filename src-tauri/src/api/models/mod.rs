@@ -81,6 +81,8 @@ pub struct ShipInfo {
     pub slot: Vec<i32>,
     /// Reinforcement expansion slot ID (-1 = no slot, 0 = empty slot, >0 = equipped)
     pub slot_ex: i32,
+    /// Number of usable normal slots; `slot` always has five entries.
+    pub slot_num: i32,
     /// Speed: 5=低速, 10=高速, 15=高速+, 20=最速
     pub soku: i32,
     /// 出撃札 (`api_sally_area`): 0 = 札なし, N = 札N。
@@ -183,6 +185,8 @@ pub struct GameStateInner {
     pub master: MasterData,
     /// Player homeport data (ships, equipment, fleets)
     pub profile: UserProfile,
+    /// Authoritative, passively observed equipment-picker inventory.
+    pub equipment_inventory: crate::equipment_selector::Inventory,
     /// Sortie session state (battle logger, port summary cache)
     pub sortie: SortieState,
     /// Player activity history (quests, improvements, progress)

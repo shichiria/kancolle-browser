@@ -8,6 +8,7 @@ type OverlaySettingKey =
   | "taihaAlert"
   | "battleInfo"
   | "fleetCond"
+  | "equipmentBonus"
   | "supportTimer";
 
 type OverlaySettings = Record<OverlaySettingKey, boolean>;
@@ -21,6 +22,13 @@ interface SettingDefinition {
 }
 
 const SETTING_DEFINITIONS: SettingDefinition[] = [
+  {
+    key: "equipmentBonus",
+    label: "装備ボーナス ★",
+    description: "通常スロットの装備選択に金色★を表示。追加補正の合計が同種の装備可能な所持品の最高値の80%以上なら大★、その他のプラス補正は小★です。基礎性能・戦闘の最適解ではありません。akashi-listの対応表を優先し、未対応表は従来のkc-web参照値を使用します。Windows・ローカル参照データが必要です（補強増設の選択は未対応）。",
+    getCommand: "get_equipment_bonus_enabled",
+    setCommand: "set_equipment_bonus_enabled",
+  },
   {
     key: "minimap",
     label: "ミニマップ",

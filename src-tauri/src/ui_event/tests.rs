@@ -1,5 +1,21 @@
 use super::*;
 
+#[test]
+fn equipment_picker_cancel_returns_to_remodel() {
+    for screen in [
+        Screen::RemodelEquipmentSelect,
+        Screen::RemodelEquipmentFilter,
+        Screen::RemodelEquipmentConfirm,
+    ] {
+        assert_eq!(
+            detect_event(screen, 300, 350),
+            UiEvent::Navigate {
+                target: "改装".to_string()
+            }
+        );
+    }
+}
+
 // ── Homeport ──────────────────────────────────────────────────────────
 
 // Calibrated from observed user clicks (2026-05-05):

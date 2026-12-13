@@ -16,7 +16,7 @@ struct Template {
     samples: Vec<[u16; 5]>,
 }
 #[derive(Clone, Debug, Deserialize)]
-struct PageTemplate {
+pub(crate) struct PageTemplate {
     page: usize,
     mask: Vec<usize>,
 }
@@ -151,6 +151,7 @@ pub(crate) fn signal_input() {
 }
 pub(crate) fn invalidate(app: &tauri::AppHandle) {
     signal_input();
+    crate::equipment_bonus::invalidate();
     let state = app.state::<crate::AppState>();
     *crate::lock_or_recover(&state.overlay.selector, "selector") = Tracker::default();
     if let Some(view) = app.get_webview("fleet-status-content") {
@@ -195,21 +196,33 @@ fn cyan(pixel: &image::Rgba<u8>) -> bool {
         && pixel[1].abs_diff(pixel[2]) < 45
 }
 fn read_page(image: &RgbaImage, refs: &References) -> Option<usize> {
+    read_numbered_page(image, &refs.pages, 737, 658)
+}
+pub(crate) fn read_numbered_page(
+    image: &RgbaImage,
+    pages: &[PageTemplate],
+    left: usize,
+    top: usize,
+) -> Option<usize> {
+    if left.checked_add(53 * 4 + 48)? > image.width() as usize
+        || top.checked_add(40)? > image.height() as usize
+    {
+        return None;
+    }
     let mut found = vec![];
     for slot in 0..5 {
         let mut actual = [false; 1920];
         for y in 0..40 {
             for x in 0..48 {
                 actual[y * 48 + x] =
-                    cyan(image.get_pixel((737 + 53 * slot + x) as u32, (658 + y) as u32));
+                    cyan(image.get_pixel((left + 53 * slot + x) as u32, (top + y) as u32));
             }
         }
         let count = actual.iter().filter(|p| **p).count();
         if count < 12 {
             continue;
         }
-        let mut scores = refs
-            .pages
+        let mut scores = pages
             .iter()
             .filter_map(|t| {
                 if t.mask.is_empty() || t.mask.iter().any(|i| *i >= 1920) {
@@ -781,6 +794,7 @@ mod tests {
             locked: false,
             slot: vec![],
             slot_ex: 0,
+            slot_num: 0,
             soku: 10,
             sally_area: 0,
         }
@@ -836,6 +850,57 @@ mod tests {
         assert_eq!(rows(&ships, &s).unwrap()[0].id, 12);
         s.tag = 2;
         assert!(rows(&ships, &s).is_none());
+    }
+    #[test]
+    fn duplicate_names_and_levels_keep_owned_cond_identity_across_all_sorts_and_pages() {
+        // Identical rendered names, masters and levels cannot identify these ships.
+        let mut ships = (1..=23)
+            .map(|id| {
+                let mut value = ship(100, 99, id * 3);
+                value.name = "同名の艦娘改二".into();
+                value.hp = id;
+                value.maxhp = 30;
+                value.ndock_time = i64::from(id * 1000);
+                value.sally_area = id % 2;
+                (id, value)
+            })
+            .collect::<HashMap<_, _>>();
+        for sort in 1..=6 {
+            let mut expected = (1..=23).collect::<Vec<_>>();
+            if matches!(sort, 3 | 5 | 6) {
+                expected.reverse();
+            }
+            for page in 0..3 {
+                let mut s = selection();
+                s.sort = sort;
+                s.page = page;
+                let found = rows(&ships, &s).unwrap();
+                assert_eq!(
+                    found.iter().map(|r| r.id).collect::<Vec<_>>(),
+                    expected
+                        .iter()
+                        .skip(page * 10)
+                        .take(10)
+                        .copied()
+                        .collect::<Vec<_>>()
+                );
+                assert!(found.iter().all(|r| r.cond == r.id * 3));
+            }
+        }
+        let mut s = selection();
+        s.tag = 2;
+        s.page = 1;
+        assert_eq!(
+            rows(&ships, &s).unwrap(),
+            vec![Row { id: 21, cond: 63 }, Row { id: 23, cond: 69 }]
+        );
+        s.tag = 3;
+        assert_eq!(rows(&ships, &s).unwrap(), vec![Row { id: 22, cond: 66 }]);
+        s.page = 0;
+        s.tag = 1;
+        s.sort = 6;
+        ships.get_mut(&1).unwrap().cond = 100;
+        assert_eq!(rows(&ships, &s).unwrap()[0], Row { id: 1, cond: 100 });
     }
     #[test]
     fn uncertain_or_changed_frame_clears_old_rows() {

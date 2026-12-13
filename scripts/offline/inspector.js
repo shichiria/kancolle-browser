@@ -80,7 +80,23 @@ window.offlineInspect = function () {
   // Force current world matrices before recording bounds.
   root.getBounds();
   visit(root, nameOf(root), true, true, []);
-  return { schemaVersion:2, capturedAt:new OfflineNativeDate().toISOString(), fixtureTime:new Date().toISOString(), scene:nameOf(root.getNowScene()), canvas:{width:canvas?.width,height:canvas?.height}, coordinateSpace:'game canvas; screenBounds are iframe viewport CSS pixels', nodes, inspectionErrors };
+  const scene=root.getNowScene(), task=scene?._taskChoiceSlotItem;
+  let equipmentFrame=null;
+  if(task?._slotitemlist?.parent) {
+    const ship=app.model.ship.get(task._mem_ship_id);
+    const list=task._slotitemlist;
+    const imageTarget=PIXI.RenderTexture.create(1200,720);
+    app.settings.renderer.render(root,imageTarget,true);
+    equipmentFrame={png:app.settings.renderer.plugins.extract.base64(imageTarget),truth:{
+      ship:task._mem_ship_id,master:ship.mstID,level:ship.level,slot:task._slot_index,
+      selection:{mode:task._memory.mode,filter:task._memory.filter,detail:task._memory.filter_detail,page:task._memory.slotItemPage},
+      blocked:!!(list._slotItemFilterView._show_list || list._slotItemFilterView._reselect_slot_filter_detail),
+      source:task._sourceSlotItems.map(r=>r.item.memID),
+      list:{x:list.x,y:list.y},shipDetail:{x:scene._shipDetail.x,y:scene._shipDetail.y},
+      rows:list._listItems.filter(r=>r.visible).map(r=>{const e=app.model.slot.get(r.memSlotItemId);return {id:e.memID,master:e.mstID,level:e.level,name:e.name};})}};
+    imageTarget.destroy(true);
+  }
+  return { schemaVersion:2, capturedAt:new OfflineNativeDate().toISOString(), fixtureTime:new Date().toISOString(), scene:nameOf(scene), canvas:{width:canvas?.width,height:canvas?.height}, coordinateSpace:'game canvas; screenBounds are iframe viewport CSS pixels', nodes, inspectionErrors, equipmentFrame };
 };
 let offlineCaptureTimer;
 document.addEventListener('click', () => {

@@ -109,6 +109,7 @@ pub(crate) fn install_input_tracking(
         Err(error) => log::warn!("Failed to install mouse hook: {error}"),
     }
     crate::ship_selector::start(app.clone());
+    crate::equipment_bonus::start(app.clone());
     Ok(())
 }
 
@@ -129,7 +130,9 @@ pub(crate) fn set_muted(webview: &Webview<Wry>, muted: bool) -> Result<(), Strin
 }
 
 pub(crate) fn save_screenshot(window: &Window<Wry>, path: &Path) -> Result<(), String> {
-    capture_game_image(window)?.save(path).map_err(|error|format!("PNGの保存に失敗しました: {error}"))
+    capture_game_image(window)?
+        .save(path)
+        .map_err(|error| format!("PNGの保存に失敗しました: {error}"))
 }
 
 pub(crate) fn capture_game_image(window: &Window<Wry>) -> Result<image::DynamicImage, String> {

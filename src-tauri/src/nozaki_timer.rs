@@ -649,15 +649,44 @@ fn overlay_timers(state: &SupportTimers, fleet_index: usize) -> Vec<OverlayTimer
 /// Apply current screen/fleet visibility to the click-through game overlay.
 pub(crate) fn refresh_overlay(app: &tauri::AppHandle) {
     let app_state = app.state::<AppState>();
-    let inferred_screen = *crate::lock_or_recover(&app_state.navigation.current_screen, "current_screen");
-    let candidate_conditions=crate::lock_or_recover(&app_state.overlay.selector,"selector").conditions();
-    let verified_fleet = crate::lock_or_recover(&app_state.overlay.selector,"selector").fleet_view();
-    let mut screen = crate::ship_selector::overlay_screen(inferred_screen, !candidate_conditions.is_empty());
-    if candidate_conditions.is_empty() && verified_fleet.is_some() && crate::ship_selector::may_observe(inferred_screen) {
+    let inferred_screen =
+        *crate::lock_or_recover(&app_state.navigation.current_screen, "current_screen");
+    if crate::equipment_bonus::may_observe(inferred_screen) {
+        let stars = if app_state
+            .prefs
+            .equipment_bonus_enabled
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            crate::equipment_bonus::stars()
+        } else {
+            vec![]
+        };
+        if stars.is_empty() {
+            hide_overlay(app);
+        } else if let Err(error) = show_overlay(app, &[], &[], &[], false, &stars) {
+            log::warn!("[EquipmentBonus] failed to show: {error}");
+        }
+        return;
+    }
+    let candidate_conditions =
+        crate::lock_or_recover(&app_state.overlay.selector, "selector").conditions();
+    let verified_fleet =
+        crate::lock_or_recover(&app_state.overlay.selector, "selector").fleet_view();
+    let mut screen =
+        crate::ship_selector::overlay_screen(inferred_screen, !candidate_conditions.is_empty());
+    if candidate_conditions.is_empty()
+        && verified_fleet.is_some()
+        && crate::ship_selector::may_observe(inferred_screen)
+    {
         screen = Screen::FleetComposition;
     }
-    let fleet = verified_fleet.as_ref().map(|v| v.fleet)
-        .or(*crate::lock_or_recover(&app_state.navigation.current_fleet, "current_fleet"));
+    let fleet = verified_fleet
+        .as_ref()
+        .map(|v| v.fleet)
+        .or(*crate::lock_or_recover(
+            &app_state.navigation.current_fleet,
+            "current_fleet",
+        ));
     let state = crate::lock_or_recover(&app_state.overlay.support_timers, "support_timers").clone();
     let timers = (screen == Screen::FleetComposition)
         .then_some(fleet)
@@ -679,7 +708,9 @@ pub(crate) fn refresh_overlay(app: &tauri::AppHandle) {
         if let Some(ref view) = verified_fleet {
             conditions = view.rows.iter().map(|row| row.cond).collect();
         } else if crate::lock_or_recover(&app_state.overlay.fleet_conds, "fleet_conds")
-            .get(2).is_some_and(|ships| ships.len() > 6) {
+            .get(2)
+            .is_some_and(|ships| ships.len() > 6)
+        {
             // Seven-ship mode permits wheel-based fleet changes too. Do not
             // fall back to the old tab/origin guess while visual state is unknown.
             conditions.clear();
@@ -705,10 +736,16 @@ pub(crate) fn refresh_overlay(app: &tauri::AppHandle) {
         &[]
     };
     // Never use the legacy coordinate-only candidate estimate for row labels.
-    let visible_candidate_conditions = if screen==Screen::ShipSelection
-        && app_state.prefs.fleet_cond_enabled.load(std::sync::atomic::Ordering::Relaxed) {
+    let visible_candidate_conditions = if screen == Screen::ShipSelection
+        && app_state
+            .prefs
+            .fleet_cond_enabled
+            .load(std::sync::atomic::Ordering::Relaxed)
+    {
         candidate_conditions.as_slice()
-    } else { &[] };
+    } else {
+        &[]
+    };
 
     if should_show(
         screen,
@@ -722,6 +759,7 @@ pub(crate) fn refresh_overlay(app: &tauri::AppHandle) {
             visible_conditions,
             visible_candidate_conditions,
             verified_fleet.is_some() && !visible_conditions.is_empty(),
+            &[],
         ) {
             log::warn!("[SupportTimer] failed to show overlay: {}", error);
         }
@@ -769,12 +807,22 @@ fn position_overlay(app: &tauri::AppHandle) -> Result<(), String> {
         ("nozaki-timer", "nozaki-timer-content"),
         ("fleet-status", "fleet-status-content"),
     ] {
-        let window = app.get_window(window_label).ok_or("Overlay window not found")?;
-        window.set_position(tauri::PhysicalPosition::new(inner_pos.x + dx, inner_pos.y + dy))
+        let window = app
+            .get_window(window_label)
+            .ok_or("Overlay window not found")?;
+        window
+            .set_position(tauri::PhysicalPosition::new(
+                inner_pos.x + dx,
+                inner_pos.y + dy,
+            ))
             .map_err(|e| e.to_string())?;
-        window.set_size(tauri::PhysicalSize::new(width, height)).map_err(|e| e.to_string())?;
+        window
+            .set_size(tauri::PhysicalSize::new(width, height))
+            .map_err(|e| e.to_string())?;
         if let Some(webview) = app.get_webview(webview_label) {
-            webview.set_size(tauri::PhysicalSize::new(width, height)).map_err(|e| e.to_string())?;
+            webview
+                .set_size(tauri::PhysicalSize::new(width, height))
+                .map_err(|e| e.to_string())?;
             webview.set_zoom(zoom).map_err(|e| e.to_string())?;
         }
     }
@@ -787,38 +835,52 @@ fn show_overlay(
     conditions: &[i32],
     candidate_conditions: &[i32],
     verified_fleet: bool,
+    bonus_stars: &[crate::equipment_bonus::Star],
 ) -> Result<(), String> {
     position_overlay(app)?;
     show_timer_layer(app, timers)?;
     let candidate_revision = crate::ship_selector::input_revision();
     if !candidate_conditions.is_empty()
-        && crate::lock_or_recover(&app.state::<AppState>().overlay.selector, "selector").conditions() != candidate_conditions
+        && crate::lock_or_recover(&app.state::<AppState>().overlay.selector, "selector")
+            .conditions()
+            != candidate_conditions
     {
         hide_visual_overlay(app);
         return Ok(());
     }
-    if verified_fleet && crate::lock_or_recover(&app.state::<AppState>().overlay.selector,"selector")
-        .fleet_view().map(|view| view.rows.iter().map(|row| row.cond).collect::<Vec<_>>()).as_deref() != Some(conditions) {
+    if verified_fleet
+        && crate::lock_or_recover(&app.state::<AppState>().overlay.selector, "selector")
+            .fleet_view()
+            .map(|view| view.rows.iter().map(|row| row.cond).collect::<Vec<_>>())
+            .as_deref()
+            != Some(conditions)
+    {
         hide_visual_overlay(app);
         return Ok(());
     }
-    crate::ship_selector::mark_visible(!candidate_conditions.is_empty() || verified_fleet);
+    if !bonus_stars.is_empty() && crate::equipment_bonus::stars() != bonus_stars {
+        hide_visual_overlay(app);
+        return Ok(());
+    }
+    crate::ship_selector::mark_visible(
+        !candidate_conditions.is_empty() || verified_fleet || !bonus_stars.is_empty(),
+    );
     let webview = app
         .get_webview("fleet-status-content")
         .ok_or("Support timer webview not found")?;
     let data = serde_json::to_string(&[] as &[OverlayTimer]).map_err(|e| e.to_string())?;
     let conds = serde_json::to_string(conditions).map_err(|e| e.to_string())?;
     let candidate_conds = serde_json::to_string(candidate_conditions).map_err(|e| e.to_string())?;
+    let stars = serde_json::to_string(bonus_stars).map_err(|e| e.to_string())?;
     webview
         .eval(format!(
-            "window.showFleetStatus({data}, {conds}, {candidate_conds}, {verified_fleet})"
+            "window.showFleetStatus({data}, {conds}, {candidate_conds}, {verified_fleet}); window.showEquipmentBonusStars && window.showEquipmentBonusStars({stars})"
         ))
         .map_err(|e| e.to_string())?;
-    let window = app.get_window("fleet-status")
+    let window = app
+        .get_window("fleet-status")
         .ok_or("Support timer window not found")?;
-    window
-        .show()
-        .map_err(|e| e.to_string())?;
+    window.show().map_err(|e| e.to_string())?;
     #[cfg(target_os = "windows")]
     {
         // The input hook hides HWND directly, without changing Tao's cached
@@ -832,7 +894,9 @@ fn show_overlay(
             );
         }
     }
-    if (!candidate_conditions.is_empty() || verified_fleet) && candidate_revision != crate::ship_selector::input_revision() {
+    if (!candidate_conditions.is_empty() || verified_fleet || !bonus_stars.is_empty())
+        && candidate_revision != crate::ship_selector::input_revision()
+    {
         hide_visual_overlay(app);
         return Ok(());
     }
@@ -845,17 +909,22 @@ fn show_overlay(
 
 // Timer visibility is independent of short-lived recognition revisions.
 fn show_timer_layer(app: &tauri::AppHandle, timers: &[OverlayTimer]) -> Result<(), String> {
-    let window = app.get_window("nozaki-timer").ok_or("Timer window not found")?;
+    let window = app
+        .get_window("nozaki-timer")
+        .ok_or("Timer window not found")?;
     if timers.is_empty() {
         window.hide().map_err(|e| e.to_string())?;
     } else {
         let data = serde_json::to_string(timers).map_err(|e| e.to_string())?;
-        app.get_webview("nozaki-timer-content").ok_or("Timer webview not found")?
+        app.get_webview("nozaki-timer-content")
+            .ok_or("Timer webview not found")?
             .eval(format!("window.showFleetStatus({data}, [], [], false)"))
             .map_err(|e| e.to_string())?;
         window.show().map_err(|e| e.to_string())?;
     }
-    app.state::<AppState>().overlay.support_timer_visible
+    app.state::<AppState>()
+        .overlay
+        .support_timer_visible
         .store(!timers.is_empty(), std::sync::atomic::Ordering::Relaxed);
     Ok(())
 }

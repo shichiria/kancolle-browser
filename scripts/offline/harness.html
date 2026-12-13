@@ -4,11 +4,56 @@
 <header>ローカルの保存データ / 本番への接続なし / 更新操作は未対応 / 時計は保存時点から進行
 <button id="capture">クリック領域を保存</button> <a href="/__offline/atlas" target="_blank">UI仕様アトラス</a>
 <button id="selectorTemplates">COND認識テンプレート生成</button>
+<button id="bonusTemplates">装備ボーナス認識テンプレート生成</button>
+<button id="bonusControls">装備UI参照のみ更新</button>
+<button id="bonusCases">装備一覧の回帰画像を採取</button>
+<label>検証用装備ID <input id="equipmentPageId" type="number" min="1" value="298" style="width:65px"></label><button id="equipmentPage">該当ページを表示</button>
 <div id="scenes"></div><span id="status">GAME START後に画面を選択できます。</span></header>
 <div id="viewport"><iframe id="game" sandbox="allow-scripts allow-same-origin" src="/kcs2/index.php?api_token=offline-test&api_root=/kcsapi"></iframe></div><pre id="result"></pre>
 <script>
 const frame=document.querySelector('#game');
 const status=document.querySelector('#status');
+document.querySelector('#equipmentPage').onclick=()=>{
+  try {
+    // Test fixture navigation only. Calls the original local page renderer;
+    // never changes an equipment slot or sends a game mutation request.
+    const app=frame.contentWindow.__offlineClient.require(0x48be).default;
+    const task=app.view.getNowScene()?._taskChoiceSlotItem;
+    if(!task?._slotitemlist?.parent)throw Error('改装で装備選択を開いてください');
+    const id=Number(document.querySelector('#equipmentPageId').value);
+    const index=task._sourceSlotItems.findIndex(v=>v.item.mstID===id);
+    if(index<0)throw Error('現在の候補一覧にありません');
+    task._onChangePage(Math.floor(index/10));status.textContent='検証ページ '+(Math.floor(index/10)+1);
+  }catch(e){status.textContent=e.message;}
+};
+document.querySelector('#bonusTemplates').onclick=async()=>{
+  try {
+    const script=frame.contentDocument.createElement('script');script.src='/__offline/equipment-bonus-templates.js';
+    await new Promise((resolve,reject)=>{script.onload=resolve;script.onerror=reject;frame.contentDocument.head.append(script);});
+    status.textContent='装備ボーナス参照を生成中…';
+    status.textContent=JSON.stringify(await frame.contentWindow.buildEquipmentBonusTemplates());
+  }catch(e){status.textContent=e.message;document.querySelector('#result').textContent=e.stack;}
+};
+document.querySelector('#bonusControls').onclick=async()=>{
+  try {
+    const script=frame.contentDocument.createElement('script');script.src='/__offline/equipment-bonus-templates.js';
+    await new Promise((resolve,reject)=>{script.onload=resolve;script.onerror=reject;frame.contentDocument.head.append(script);});
+    status.textContent='装備UI参照を更新中…';
+    status.textContent=JSON.stringify(await frame.contentWindow.buildEquipmentBonusTemplates(true));
+  }catch(e){status.textContent=e.message;document.querySelector('#result').textContent=e.stack;}
+};
+document.querySelector('#bonusCases').onclick=async()=>{
+  try {
+    const script=frame.contentDocument.createElement('script');script.src='/__offline/equipment-bonus-templates.js';
+    await new Promise((resolve,reject)=>{script.onload=resolve;script.onerror=reject;frame.contentDocument.head.append(script);});
+    status.textContent='オフラインのフィルタ/ページ画像を採取中…';
+    status.textContent=JSON.stringify(await frame.contentWindow.captureEquipmentSelectorCases());
+  }catch(e){status.textContent=e.message;document.querySelector('#result').textContent=e.stack;}
+};
+// Explicit local component-test entry point; does not start or operate the game.
+if(location.hash==='#bonus-templates') {
+  const ready=setInterval(()=>{if(frame.contentWindow.__offlineClient?.require && frame.contentWindow.PIXI?.utils?.TextureCache?.common_main_0){clearInterval(ready);document.querySelector('#bonusTemplates').click();}},250);
+}
 const save=async()=>{const snapshot=frame.contentWindow.offlineInspect();const response=await fetch('/__offline/capture',{method:'POST',body:JSON.stringify(snapshot)});if(!response.ok)throw Error('保存失敗');document.querySelector('#result').textContent=JSON.stringify(await response.json());return snapshot;};
 document.querySelector('#capture').onclick=()=>save().catch(e=>status.textContent=e.message);
 document.querySelector('#selectorTemplates').onclick=async()=>{try{const script=frame.contentDocument.createElement('script');script.src='/__offline/selector-templates.js';await new Promise((resolve,reject)=>{script.onload=resolve;script.onerror=reject;frame.contentDocument.head.append(script);});status.textContent=JSON.stringify(await frame.contentWindow.buildSelectorTemplates());}catch(e){status.textContent=e.message;document.querySelector('#result').textContent=e.stack;}};

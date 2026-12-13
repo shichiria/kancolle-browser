@@ -122,6 +122,26 @@ pub(crate) fn get_fleet_cond_enabled(state: State<AppState>) -> bool {
 }
 
 #[tauri::command]
+pub(crate) fn set_equipment_bonus_enabled(
+    app: tauri::AppHandle,
+    state: State<AppState>,
+    enabled: bool,
+) -> Result<(), String> {
+    state
+        .prefs
+        .equipment_bonus_enabled
+        .store(enabled, Ordering::Relaxed);
+    crate::settings::persist_flag(&app, crate::settings::EQUIPMENT_BONUS_ENABLED, enabled)?;
+    crate::equipment_bonus::invalidate();
+    crate::nozaki_timer::refresh_overlay(&app);
+    Ok(())
+}
+#[tauri::command]
+pub(crate) fn get_equipment_bonus_enabled(state: State<AppState>) -> bool {
+    state.prefs.equipment_bonus_enabled.load(Ordering::Relaxed)
+}
+
+#[tauri::command]
 pub(crate) fn set_support_timer_enabled(
     app: tauri::AppHandle,
     state: State<AppState>,

@@ -1,13 +1,13 @@
-<!-- Updated: 2026-09-05 -->
+<!-- Updated: 2026-12-13 -->
 # Backend (Rust/Tauri)
 
 ## Modules
 
-`lib.rs` declares 27 modules:
+`lib.rs` declares the following modules:
 
 ```text
 action_log, api, battle_log, ca, commands, cookie, diagnostics,
-drive_sync, events, expedition, game_window, improvement, log_io,
+drive_sync, equipment_bonus, equipment_selector, events, expedition, game_window, improvement, log_io,
 migration, mouse_hook, nozaki_timer, overlay, practice_alert, proxy,
 quest_progress, senka, sensitive, settings, ship_selector, sortie_quest, ui_event,
 window_toggle
@@ -32,6 +32,10 @@ The canonical command list is the `invoke_handler` registration in [lib.rs](../.
 Screen state is inferred from API endpoints and observed click coordinates. `ui_event::Screen` includes port, sortie, practice, expedition, composition, remodel, supply, repair, factory, quest, item, furniture and result sub-screens.
 
 On Windows, `ship_selector.rs` independently verifies the composition ship-selector filter/sort/page from captured pixels and joins the exact row order to intercepted COND values. Passive click/wheel invalidation and expiring confirmations prevent stale candidate badges; local version-matched references are required. See [ship-selector-cond](../SPEC/ship-selector-cond.md).
+
+`equipment_bonus.rs` shares passive input invalidation, page-digit recognition and the overlay window with COND. It reads equipment filter/detail/mode/page, while `equipment_selector.rs` reconstructs exact owned-instance rows using client-exported catalog tables and passively tracked unset/assigned inventory. Equipment names are not recognized. Scrapped and modernization-material ships are removed from the profile using the request IDs, and the unset list follows the client's full (`api_unsetslot`, ship3 `api_slot_data`) and per-type (`api_unset_list`, port `api_plane_info.api_unset_slot`) updates. Local conditional bonus rules determine stars; uncertain states fail closed. See [equipment-bonus-stars](../SPEC/equipment-bonus-stars.md).
+
+Equipment stars have two tiers: signed additional-stat totals at least 80% of the highest positive total in the same equippable owned category are large; other positive-stat bonuses are small. Rankings use all owned equipment, independent of picker page/filter. `scripts/offline/akashi-bonus.mjs` imports supported local `REF/akashi-list` HTML tables; `prepare-equipment-bonus.mjs --install` preserves UI references while installing updated rules and source/coverage metadata. Unsupported tables retain explicitly documented kc-web fallback rules; this is not complete latest-data coverage.
 
 `ApiDispatcher` accepts intercepted responses through a FIFO channel. One consumer performs screen inference, parsing, raw API persistence and `dispatch::apply` in order. Raw disk I/O remains outside the state lock, while the single consumer prevents later responses from overtaking it.
 
@@ -65,4 +69,4 @@ Action logs and session diagnostics are enabled in regular builds. Sensitive key
 
 ## Tests
 
-The current Rust suite contains 262 passing tests covering parsing, ordered API dispatch, proxy listener ownership, mutation, battle sequences, quests, senka, expeditions, screen coordinates, overlays, redaction, settings and persistence.
+The current Rust suite contains 287 passing tests (plus 8 ignored tests that need private local data) covering parsing, ordered API dispatch, proxy listener ownership, mutation, battle sequences, quests, senka, expeditions, screen coordinates, overlays, redaction, settings and persistence.

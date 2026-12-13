@@ -96,6 +96,12 @@ impl ApiDispatcher {
                     None
                 };
 
+                // Parsed outside the state lock; only the inventory observer reads it.
+                let observed_json = serde_json::from_str::<serde_json::Value>(
+                    work.json.strip_prefix("svdata=").unwrap_or(&work.json),
+                )
+                .ok();
+
                 let mut state = inner.write().await;
 
                 if let (Some(filename), Some(tx)) = (&raw_filename, &state.sync_notifier) {
@@ -103,7 +109,18 @@ impl ApiDispatcher {
                     let _ = tx.try_send(crate::drive_sync::SyncCommand::UploadChanged(vec![path]));
                 }
 
+                let equipped_before = crate::equipment_selector::assigned(&state);
                 dispatch::apply(&mut state, parsed, &work.endpoint, &work.request_body, &app);
+                match &observed_json {
+                    Some(json) => crate::equipment_selector::observe_api(
+                        &mut state,
+                        &equipped_before,
+                        &work.endpoint,
+                        json,
+                    ),
+                    // The update could not be inspected: do not trust the list.
+                    None => crate::equipment_selector::distrust(&mut state),
+                }
             }
 
             log::error!("API dispatcher stopped because all senders were dropped");

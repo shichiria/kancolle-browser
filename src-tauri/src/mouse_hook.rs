@@ -103,7 +103,8 @@ mod inner {
         w_param: WPARAM,
         l_param: LPARAM,
     ) -> LRESULT {
-        if n_code >= 0 && (w_param == WM_LBUTTONDOWN as usize || w_param==WM_MOUSEWHEEL as usize) {
+        if n_code >= 0 && (w_param == WM_LBUTTONDOWN as usize || w_param == WM_MOUSEWHEEL as usize)
+        {
             let ptr = l_param as *const MSLLHOOKSTRUCT;
             if ptr.is_null() {
                 let hook = HOOK_HANDLE.load(Ordering::Relaxed) as HHOOK;
@@ -136,7 +137,7 @@ mod inner {
                     let now_ms = chrono::Utc::now().timestamp_millis();
                     crate::ship_selector::signal_input();
                     let last = LAST_CLICK_MS.load(Ordering::Relaxed);
-                    if w_param==WM_MOUSEWHEEL as usize || now_ms - last >= DEBOUNCE_MS {
+                    if w_param == WM_MOUSEWHEEL as usize || now_ms - last >= DEBOUNCE_MS {
                         if w_param == WM_LBUTTONDOWN as usize {
                             LAST_CLICK_MS.store(now_ms, Ordering::Relaxed);
                         }
@@ -144,7 +145,7 @@ mod inner {
                         let click = GameClick {
                             x: game_x,
                             y: game_y,
-                            wheel:w_param==WM_MOUSEWHEEL as usize,
+                            wheel: w_param == WM_MOUSEWHEEL as usize,
                         };
 
                         if let Ok(guard) = CLICK_TX.try_lock() {
@@ -510,7 +511,9 @@ pub async fn consume_clicks(
     while let Some(click) = rx.recv().await {
         crate::ship_selector::invalidate(&app);
         // A wheel changes picker pages, not the click-based screen navigator.
-        if click.wheel {continue;}
+        if click.wheel {
+            continue;
+        }
         // Read current screen from app state
         let current_screen = *crate::lock_or_recover(
             &app.state::<crate::AppState>().navigation.current_screen,
@@ -525,6 +528,7 @@ pub async fn consume_clicks(
 
         // Detect semantic UI event from screen + coordinates
         let event = crate::ui_event::detect_event(current_screen, click.x, click.y);
+        crate::equipment_bonus::on_click(current_screen, click.x, click.y);
         let ship_selection_changed = crate::nozaki_timer::update_ship_selection(&app, &event);
         let event_json = serde_json::to_string(&event).unwrap_or_default();
         let transition = screen_transition_from_event(&event);

@@ -258,8 +258,15 @@ pub(super) fn apply(
             }
         }
         // --- Category B handlers ---
-        ParsedApi::Powerup(api_data) => {
-            ship::process_powerup(state, &api_data, app);
+        ParsedApi::Powerup {
+            data,
+            consumed,
+            keep_equipment,
+        } => {
+            // The response carries only the strengthened ship; material ships
+            // must be removed here, as the client does.
+            ship::remove_consumed_ships(state, &consumed, keep_equipment);
+            ship::process_powerup(state, &data, app);
         }
         ParsedApi::SlotExchange(api_data) => {
             ship::process_slot_exchange(state, &api_data, app);
@@ -273,14 +280,12 @@ pub(super) fn apply(
             }
             info!("destroyitem2: removed {} equipment items", item_ids.len());
         }
-        ParsedApi::DestroyShip { ship_id } => {
-            if ship_id > 0 {
-                state.profile.ships.remove(&ship_id);
-                for fleet in &mut state.profile.fleets {
-                    fleet.retain(|&id| id != ship_id);
-                }
-                info!("destroyship: removed ship {}", ship_id);
-            }
+        ParsedApi::DestroyShip {
+            ship_ids,
+            keep_equipment,
+        } => {
+            ship::remove_consumed_ships(state, &ship_ids, keep_equipment);
+            info!("destroyship: removed {} ships", ship_ids.len());
             fleet::emit_fleet_update(
                 state,
                 app,

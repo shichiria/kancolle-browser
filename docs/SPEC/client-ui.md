@@ -1,5 +1,28 @@
 # 艦これクライアント UI 解析
 
+## 2026-10-25 の更新
+
+起動中のゲーム URL が示す版は 6.3.6.0。公開配信元の
+`https://w05o.kancolle-server.com/kcs2/js/main.js` を取得した。
+原本は `%LOCALAPPDATA%/DailyMacroAI/pumpkin-weekly-20261025/client-6.3.6.0/kcs2/js/main.js`、
+SHA-256 は `073df7c8e4d4680208070b22806273b332e2f5ba7ae8b80005ad5914f336561e`。
+`analyze-client.mjs` と更新後の `extract-modules.mjs` で文字列参照と
+2,199 モジュールを抽出した。画面配置記述は 11,459 件、配置を持つモジュールは 971 件。
+生成物は原本と同じ保存先の `analysis/` にある。
+新版の索引では、出撃入口 `SallyScene` は module 35419、海域選択から戦闘・進撃／撤退へ至る
+`MapScene` は module 7583、任務一覧 `DutyScene` は module 16447。
+出撃開始 API は module 69269 の `api_req_map/start`、マス移動 API は module 85959 の
+`api_req_map/next`、帰投 API は module 47956 の `api_req_sortie/goback_port` と対応した。
+任務一覧 API は module 51134 の `api_get_member/questlist`。
+
+新版ではモジュール表が `ObjectMethod`、ローダーが別名になったため、
+抽出処理は表から参照されるローダーと隣接するキャッシュを検出する方式に変更した。
+新版の `main.instrumented.js` は構文検査済み。静的抽出だけで画面の表示条件、
+実際の当たり判定、出撃経路の分岐を実測したことにはならない。
+次に任務 API の現状態と実画面を照合し、出撃開始から帰投までの一連の操作を検証する。
+
+以下は 6.2.5.1 の時点で実測した履歴であり、上記新版の実測値として転用しない。
+
 対象は保存済み `main.js`（起動 HTML 表記 6.2.5.1）。SHA-256 は
 `6562ab66ba16dd4787cf099d3ed53c254e60aec85e821e1c1e03afcea41135bd`。
 別バージョンの仕様まで保証する資料ではない。原本・復元コード・利用者の API 応答は

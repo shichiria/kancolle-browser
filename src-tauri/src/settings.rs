@@ -10,6 +10,7 @@ pub const TAIHA_ALERT_ENABLED: &str = "taiha_alert_enabled";
 pub const MINIMAP_ENABLED: &str = "minimap_enabled";
 pub const BATTLE_INFO_ENABLED: &str = "battle_info_enabled";
 pub const FLEET_COND_ENABLED: &str = "fleet_cond_enabled";
+pub const EQUIPMENT_BONUS_ENABLED: &str = "equipment_bonus_enabled";
 pub const SUPPORT_TIMER_ENABLED: &str = "support_timer_enabled";
 pub const MINIMAP_POSITION: &str = "minimap_position.json";
 pub const MINIMAP_SIZE: &str = "minimap_size.json";

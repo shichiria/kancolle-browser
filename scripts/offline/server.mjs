@@ -61,6 +61,19 @@ const server = http.createServer(async (req, res) => {
   try { url = new URL(req.url, origin); } catch { return json(res, { error:'Bad URL' }, 400); }
   if (url.origin !== origin) return json(res, { error:'No forwarding' }, 403);
   if (url.pathname === '/__offline/events') return json(res, events);
+  if (url.pathname === '/__offline/equipment-bonus-templates' && req.method === 'POST') {
+    // Decode once: a multi-byte ship or equipment name may span two chunks.
+    const chunks=[];let size=0;for await(const chunk of req){size+=chunk.length;if(size>80e6)return json(res,{error:'Too large'},413);chunks.push(chunk);}
+    try {
+      const pack=JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      if(pack.schema!==2 || !pack.selector || !Array.isArray(pack.pages) || !Array.isArray(pack.templates) || !Array.isArray(pack.rules))throw Error('Invalid pack');
+      const hash=crypto.createHash('md5').update(fs.readFileSync(path.join(data.cacheDir,'kcs2/js/main.js'))).digest('hex');
+      if(pack.client_md5!==hash)throw Error('Client mismatch');
+      fs.writeFileSync(path.join(work,'equipment-bonus-templates.json'),JSON.stringify(pack));
+      fs.writeFileSync(path.resolve(data.cacheDir,'../equipment-bonus-templates.json'),JSON.stringify(pack));
+      return json(res,{templates:pack.templates.length,rules:pack.rules.length});
+    }catch(e){return json(res,{error:e.message},400);}
+  }
   if (url.pathname === '/__offline/selector-templates' && req.method==='POST') {
     let body='';for await(const chunk of req){body+=chunk;if(body.length>8e6)return json(res,{error:'Too large'},413);}
     let pack;
@@ -103,9 +116,14 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === '/__offline/atlas') file = path.join(work, 'atlas.html');
   else if (url.pathname === '/__offline/selector-preview') file = path.join(scripts, 'selector-preview.html');
   else if (url.pathname === '/__offline/selector-replay.json') file = path.join(work, 'selector-replay.json');
+  else if (url.pathname === '/__offline/equipment-bonus-preview') file = path.join(scripts, 'equipment-bonus-preview.html');
+  else if (url.pathname === '/__offline/equipment-bonus-replay.json') file = path.join(work, 'equipment-bonus-replay.json');
   else if (url.pathname === '/__offline/cond-overlay') file = path.resolve('public/nozaki-timer.html');
   else if (url.pathname === '/__offline/inspector.js') file = path.join(scripts, 'inspector.js');
   else if (url.pathname === '/__offline/selector-templates.js') file = path.join(scripts, 'selector-templates.js');
+  else if (url.pathname === '/__offline/equipment-bonus-templates.js') file = path.join(scripts, 'equipment-bonus-templates.js');
+  else if (url.pathname === '/__offline/equipment-bonus-data.json') file = path.join(work, 'equipment-bonus-data.json');
+  else if (url.pathname === '/__offline/equipment-bonus-templates.json') file = path.join(work, 'equipment-bonus-templates.json');
   else if (url.pathname === '/kcs2/js/main.js') file = path.join(work, 'main.instrumented.js');
   else if (url.pathname.startsWith('/vendor/')) file = safeFile(path.join(work,'vendor'), url.pathname.slice(8));
   else if (url.pathname.startsWith('/kcs2/')) {
