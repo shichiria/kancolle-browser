@@ -1,11 +1,11 @@
 /* Offline-only reference generation. Never loaded in the live game. */
 window.buildSelectorTemplates = async function () {
   const require = window.__offlineClient.require;
-  const app = require(0x48be).default;
+  const app = window.__offlineApp();
   const renderer = app.settings.renderer;
-  const View = require(0x807f).ShipChoiceView;
-  const Sort = require(0xdb7d).ShipSortButton;
-  const Text = require(0x2228).TextBox;
+  const View = window.__offlineModule('ShipChoiceView').ShipChoiceView;
+  const Sort = window.__offlineModule('ShipSortButton','ORGANIZE_FILTER').ShipSortButton;
+  const Text = window.__offlineModule('TextBox').TextBox;
   // Generation needs only locally cached UI atlases, not a completed port
   // transition (which can wait on an uncached voice/BGM in offline fixtures).
   if (!PIXI.utils.TextureCache.organize_filter_6) {
@@ -93,8 +93,8 @@ window.buildSelectorTemplates = async function () {
     pages.push({page,mask});
   }
   text.destroy();
-  const DeckSelector=require(0x7a86).DeckSelector;
-  const Emblem=require(0x102ed).DeckIndexEmblem;
+  const DeckSelector=window.__offlineModule('DeckSelector').DeckSelector;
+  const Emblem=window.__offlineModule('DeckIndexEmblem').DeckIndexEmblem;
   const deckSelector=new DeckSelector();deckSelector.position.set(177,165);
   deckSelector.initialize(true,true,true,true);root.addChild(deckSelector);
   for(let fleet=1;fleet<=4;fleet++) {
@@ -127,16 +127,16 @@ window.buildSelectorTemplates = async function () {
 };
 
 window.captureSelectorFrame = async function () {
-  const app=window.__offlineClient.require(0x48be).default;
-  const View=window.__offlineClient.require(0x807f).ShipChoiceView;
+  const app=window.__offlineApp();
+  const View=window.__offlineModule('ShipChoiceView').ShipChoiceView;
   let choice=null,pager=null,sort=null;
   function find(node) {if(node instanceof View && node.visible)choice=node;for(const c of node.children||[])find(c);}
   find(app.view);
-  if(choice) {pager=choice.children.find(c=>Array.isArray(c.textChanges));sort=choice.children.find(c=>c instanceof window.__offlineClient.require(0xdb7d).ShipSortButton);}
+  if(choice) {pager=choice.children.find(c=>Array.isArray(c.textChanges));sort=choice.children.find(c=>c instanceof window.__offlineModule('ShipSortButton','ORGANIZE_FILTER').ShipSortButton);}
   const target=PIXI.RenderTexture.create(1200,720);
   app.settings.renderer.render(app.view,target,true);
   const png=app.settings.renderer.plugins.extract.canvas(target).toDataURL('image/png');target.destroy(true);
-  const memory=window.__offlineClient.require(0xa182).OrganizeSceneMemory;
+  const memory=window.__offlineModule('OrganizeSceneMemory').OrganizeSceneMemory;
   const truth=choice?{filters:choice.getFilterStatus(),sort:memory.shipSortKeyType,tag:choice.getEventFilterStatus(),page:pager?.focusIndex,ids:choice.listItems.filter(n=>n.visible).map(n=>n.memShipId)}:null;
   await fetch('/__offline/capture',{method:'POST',body:JSON.stringify({schemaVersion:3,scene:'SelectorTest',nodes:[],selectorFrame:{png,truth}})});
 };

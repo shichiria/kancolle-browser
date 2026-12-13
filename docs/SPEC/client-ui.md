@@ -32,6 +32,8 @@ SHA-256 は `073df7c8e4d4680208070b22806273b332e2f5ba7ae8b80005ad5914f336561e`�
 
 - `scripts/offline/analyze-client.mjs`: ローカルキャッシュの文字列表・参照を復元する。ゲーム全体は実行しない。
 - `scripts/offline/extract-modules.mjs`: 2,152 モジュールを分離。公開シンボル、メソッド、イベント、API、配置の記述を索引化する。
+  - モジュール番号はクライアントの更新ごとに変わる (2026-09 の 2,152 個と 2026-12 の 2,207 個で、参照していた21個すべてが別番号)。スクリプトは番号を埋め込まず、`module-symbols.json` を通して公開名で引く (`window.__offlineModule('SlotUtil')`、`window.__offlineApp()`)。同名が複数ある場合は参照する定数名で絞る (`__offlineModule('ShipSortButton','ORGANIZE_FILTER')`)。
+  - 2026-12 のクライアントは ES2015 のクラスとメソッド短縮記法で出力される。モジュール本体は関数式に直して保存し、クラスのメソッドも索引に入れる。
 - `scripts/offline/prepare.mjs`: 保存 API ログを走査し、パラメーター別応答と起動スナップショットを用意する。準備時のみ、起動 HTML が指定する4つの公開ライブラリを取得する。
 - `scripts/offline/server.mjs`: `http://127.0.0.1:19480/` でクライアントと保存応答を提供する。本番への転送処理はない。ページの CSP は通信・画像・スクリプトをローカルに限定する。
 - `scripts/offline/inspector.js`: PIXI の実際の描画ツリーから配置・hitArea・ワールド変換・マスク・イベントを採取する。

@@ -12,7 +12,10 @@ vm.runInContext(fs.readFileSync('.offline-client/decoder-bootstrap.js','utf8'), 
 const originals = JSON.parse(fs.readFileSync('.offline-client/original-modules.json','utf8'));
 const cache = {};
 // Only these pure modules may run. Graphics, network, and application state are unavailable.
-const allowed = new Set([0x47a7,0x11c4a,0xca5d,0x1257e,0x6231,0x15f53,0x5e35,0x1815e]);
+// Module ids change with every client build, so they are looked up by export name.
+const symbols = JSON.parse(fs.readFileSync('.offline-client/module-symbols.json','utf8'));
+const moduleId = name => { const ids = symbols[name]; if (ids?.length !== 1) throw new Error(`Client module ${name}: ${ids?.length ?? 0} matches`); return ids[0]; };
+const allowed = new Set([...['ShipUtil','SlotUtil','EquipType','SlotitemMstModel','ObjUtil','SlotConst','SlotFilterUtil'].map(moduleId), ...symbols.$barrels]);
 function load(id) {
   if (!allowed.has(id)) return {};
   if (cache[id]) return cache[id].exports;
@@ -20,8 +23,8 @@ function load(id) {
   const f = vm.runInContext('(' + originals[id] + ')',context,{timeout:5000});
   f(m,m.exports,load); return m.exports;
 }
-const {ShipUtil} = load(0x47a7), {SlotUtil} = load(0x11c4a), {SlotitemMstModel} = load(0x6231);
-const {SlotConst} = load(0x5e35), {SlotFilterUtil} = load(0x1815e);
+const {ShipUtil} = load(moduleId('ShipUtil')), {SlotUtil} = load(moduleId('SlotUtil')), {SlotitemMstModel} = load(moduleId('SlotitemMstModel'));
+const {SlotConst} = load(moduleId('SlotConst')), {SlotFilterUtil} = load(moduleId('SlotFilterUtil'));
 const constants = {SlotConst:Object.fromEntries(Object.entries(SlotConst)),filterConversions:Array.from({length:160},(_,id)=>({id,type:SlotFilterUtil.convtype3FilterType(id),detail:SlotFilterUtil.convtype3FilterDetailType(id),level:SlotFilterUtil.convFilterTargetLevel(id)}))};
 fs.writeFileSync('.offline-client/ui-constants.json',JSON.stringify(constants,null,2));
 const data = JSON.parse(fs.readFileSync('.offline-client/data.json','utf8'));

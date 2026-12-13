@@ -17,7 +17,7 @@ document.querySelector('#equipmentPage').onclick=()=>{
   try {
     // Test fixture navigation only. Calls the original local page renderer;
     // never changes an equipment slot or sends a game mutation request.
-    const app=frame.contentWindow.__offlineClient.require(0x48be).default;
+    const app=frame.contentWindow.__offlineApp();
     const task=app.view.getNowScene()?._taskChoiceSlotItem;
     if(!task?._slotitemlist?.parent)throw Error('改装で装備選択を開いてください');
     const id=Number(document.querySelector('#equipmentPageId').value);

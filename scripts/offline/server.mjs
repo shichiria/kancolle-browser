@@ -108,9 +108,19 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === '/kcs2/index.php') {
     let html = fs.readFileSync(path.join(data.cacheDir, 'kcs2/index.php'), 'utf8');
     html = html.replace(/https:\/\/cdnjs\.cloudflare\.com\/ajax\/libs\/[^"']+\/([^/"']+\.js)/g, '/vendor/$1');
-    html = html.replace('<script>KCS.init()</script>', `<style>html,body{overflow:hidden}canvas{display:block}</style><script>window.__offlineSnapshotEpoch=${snapshotEpoch}</script><script src="/__offline/inspector.js"></script><script>KCS.init()</script>`);
+    html = html.replace('<script>KCS.init()</script>', `<style>html,body{overflow:hidden}canvas{display:block}</style><script>window.__offlineSnapshotEpoch=${snapshotEpoch}</script><script src="/__offline/module-symbols.js"></script><script src="/__offline/inspector.js"></script><script>KCS.init()</script>`);
     res.setHeader('Content-Security-Policy', csp + '; sandbox allow-scripts allow-same-origin');
     res.writeHead(200, { 'Content-Type':'text/html; charset=utf-8' }); return res.end(html);
+  }
+  if (url.pathname === '/__offline/module-symbols.js') {
+    // Module ids differ between client builds, so scripts name the export they
+    // need, plus a constant the module references when several export that name.
+    const symbols = fs.readFileSync(path.join(work, 'module-symbols.json'), 'utf8');
+    res.writeHead(200, { 'Content-Type':'text/javascript' });
+    return res.end(`(()=>{const symbols=${symbols};
+window.__offlineModule=(name,uses)=>{let found=symbols[name]||[];if(uses)found=found.filter(id=>(symbols.$uses[id]||[]).includes(uses));
+if(found.length!==1)throw Error('Client module '+name+(uses?' using '+uses:'')+': '+found.length+' matches');return window.__offlineClient.require(found[0]);};
+window.__offlineApp=()=>window.__offlineModule('$app').default;})();`);
   }
   let file;
   if (url.pathname === '/__offline/atlas') file = path.join(work, 'atlas.html');

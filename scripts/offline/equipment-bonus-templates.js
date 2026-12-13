@@ -1,6 +1,6 @@
 // Executed only by the isolated local component-test page, never the live iframe.
 window.buildEquipmentBonusTemplates = async function(controlsOnly=false) {
-  const require=window.__offlineClient.require, app=require(0x48be).default;
+  const require=window.__offlineClient.require, app=window.__offlineApp();
   if(!window.__bonusCapturePatched) {
     const inspect=window.offlineInspect;
     window.offlineInspect=function(){
@@ -20,7 +20,7 @@ window.buildEquipmentBonusTemplates = async function(controlsOnly=false) {
   }
   await new Promise((resolve,reject)=>{loader.onError.add(e=>reject(e));loader.load(resolve);});
   const root=new PIXI.Container(), renderer=app.settings.renderer;
-  const list=new (require(0x115af).SlotItemList)(()=>{},()=>{},()=>{});
+  const list=new (window.__offlineModule('SlotItemList').SlotItemList)(()=>{},()=>{},()=>{});
   list.position.set(501,141);root.addChild(list);
   list._clear(); // Also hides the empty-list label which otherwise covers row 1.
   const row=list._listItems[0];row.visible=true;
@@ -42,9 +42,9 @@ window.buildEquipmentBonusTemplates = async function(controlsOnly=false) {
   sample('list-guard',1,[795,238,100,2]);
   row.overArea.visible=false;
   row.visible=false;
-  const SlotUtil=require(0x11c4a).SlotUtil, FilterUtil=require(0x1815e).SlotFilterUtil;
-  const modes=require(0xf280).SlotListMode, states=require(0xbf52).SlotSetState;
-  const Task=require(0x13a83).TaskChoiceSlotItem;
+  const SlotUtil=window.__offlineModule('SlotUtil').SlotUtil, FilterUtil=window.__offlineModule('SlotFilterUtil').SlotFilterUtil;
+  const modes=window.__offlineModule('SlotListMode').SlotListMode, states=window.__offlineModule('SlotitemModelHolder').SlotSetState;
+  const Task=window.__offlineModule('TaskChoiceSlotItem').TaskChoiceSlotItem;
   const masters=data.equipment.map(e=>app.model.slot.getMst(e.id));
   const selector={items:{},ships:{},filters:[],set_mode:modes.SET,unset_mode:modes.UNSET,set_types:app.model.slot.getEquipTypeAll().map(e=>e.id)};
   for(const e of masters) selector.items[e.mstID]={kind:e.equipType,sort:e.equipTypeSp,filter:e.equipTypeForFilter,equip:e.mstID===467?95:e.equipTypeSp};
@@ -109,7 +109,7 @@ window.buildEquipmentBonusTemplates = async function(controlsOnly=false) {
       oracle.push({ship:ship.memID,slot,selection:{mode,filter:f.filter,detail:f.detail,page:0},ids:rows.map(r=>r.item.memID)});
     }
   }
-  const Text=require(0x2228).TextBox;
+  const Text=window.__offlineModule('TextBox').TextBox;
   list.visible=false;
   const digit=new Text(30,0x1dbdc0);root.addChild(digit);
   const pages=[];
@@ -122,7 +122,7 @@ window.buildEquipmentBonusTemplates = async function(controlsOnly=false) {
   }
   digit.destroy();digitTarget.destroy(true);list.visible=true;
   // The original BackArea darkens the left detail panel by 50%.
-  const bg=new PIXI.Sprite(require(0x15fc6).COMMON_MAIN.getTexture(13));bg.position.set(147,141);root.addChildAt(bg,0);
+  const bg=new PIXI.Sprite(window.__offlineModule('COMMON_MAIN').COMMON_MAIN.getTexture(13));bg.position.set(147,141);root.addChildAt(bg,0);
   const name=new Text(27,0x54483c);name.position.set(189,161);root.addChild(name);
   const lv=new Text(28,0x54483c);lv.position.set(471,165);lv.anchor.x=1;root.addChild(lv);
   const shade=new PIXI.Graphics();shade.beginFill(0,0.5);shade.drawRect(0,103,501,617);shade.endFill();root.addChild(shade);
@@ -130,7 +130,7 @@ window.buildEquipmentBonusTemplates = async function(controlsOnly=false) {
   name.text='';
   for(let level=1;level<=200;level++) {
     lv.text=String(level);lv.anchor.x=1;lv.x=471;
-    if(level===99){lv.anchor.x=0;lv.x=147+238+9+require(0x2edd).COMMON_MISC.getTexture(187).width;}
+    if(level===99){lv.anchor.x=0;lv.x=147+238+9+window.__offlineModule('COMMON_MISC').COMMON_MISC.getTexture(187).width;}
     sample('ship-level',level,[405,165,66,36]);
   }
   const pack={...data,schema:2,templates,selector,pages,selector_oracle:oracle};
@@ -144,13 +144,13 @@ window.buildEquipmentBonusTemplates = async function(controlsOnly=false) {
 // state, never equipment assignment, never contacts a live game endpoint.
 window.captureEquipmentSelectorCases=async function() {
   if(location.hostname!=='127.0.0.1')throw Error('Offline only');
-  const app=window.__offlineClient.require(0x48be).default;
+  const app=window.__offlineApp();
   const task=app.view.getNowScene()?._taskChoiceSlotItem;
   if(!task?._slotitemlist?.parent || task._slot_index<0)throw Error('通常装備スロットの候補一覧を開いてください');
   const view=task._slotitemlist;
   if(view._slotItemFilterView._show_list || view._slotItemFilterView._reselect_slot_filter_detail)throw Error('フィルタメニューを閉じてください');
   const saved={...task._memory},source=task._sourceSlotItems;
-  const modes=window.__offlineClient.require(0xf280).SlotListMode;
+  const modes=window.__offlineModule('SlotListMode').SlotListMode;
   let count=0;
   try {
     for(const mode of [modes.UNSET,modes.SET])for(const [key,details] of Object.entries(view._slotItemFilterView._FILTER_MAP))for(const detail of [0,...details||[]]) {

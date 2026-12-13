@@ -12,7 +12,7 @@ OfflineDate.now=()=>OfflineNativeDate.now()+offlineClockOffset;
 window.Date=OfflineDate;
 window.open = () => { throw new Error('External windows are disabled in offline inspection'); };
 window.offlineInspect = function () {
-  const app = window.__offlineClient.require(0x48be).default;
+  const app = window.__offlineApp();
   const labels = new Map();
   const moduleIds = new Map();
   for (const [moduleId,module] of Object.entries(window.__offlineClient.cache)) {
@@ -108,13 +108,13 @@ document.addEventListener('click', () => {
   }, 2500);
 });
 window.offlineHitTest = function (x,y) {
-  const app = window.__offlineClient.require(0x48be).default;
+  const app = window.__offlineApp();
   const target = app.settings.renderer.plugins.interaction.hitTest(new PIXI.Point(x,y), app.view);
   return target ? { class:target.constructor?.name, events:target.eventNames?.().map(String) || [] } : null;
 };
 window.offlineGoScene = async function (id) {
   if (![0,11,12,13,14,15,21,23,24,25,26,31].includes(id)) throw new Error('この画面は対象外です');
-  const app=window.__offlineClient.require(0x48be).default;
+  const app=window.__offlineApp();
   if (!app.model.basic.member_id || !app.view.portMain.visible || app.scene.isChangingNow()) throw new Error('起動・画面遷移の完了を待ってください');
   app.scene.change(id);
   const deadline=Date.now()+20000;
