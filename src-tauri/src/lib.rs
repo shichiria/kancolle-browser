@@ -124,7 +124,7 @@ pub struct AppState {
 /// install failed), in which case the caller should abort.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 async fn ensure_ca_installed(app: &tauri::AppHandle) -> bool {
-    if ca::is_ca_installed() {
+    if ca::is_ca_installed(app.clone()) {
         return true;
     }
 

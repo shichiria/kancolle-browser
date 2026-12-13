@@ -46,7 +46,7 @@ KanColle Browser における macOS / Windows のプラットフォーム差異�
 |------|-------|---------|
 | WebView エンジン | WKWebView | WebView2 (Chromium) |
 | プロキシ | hudsucker (ポート 19080) | hudsucker (ポート 19080) |
-| CA 証明書確認 | `security find-certificate -c` | `certutil -verifystore Root` |
+| CA 証明書確認 (SHA-1指紋で照合) | `security find-certificate -a -Z -c` | `certutil -verifystore Root <指紋>` |
 | CA 証明書インストール | `security import` + `add-trusted-cert` (2段階) | `certutil -addstore Root` (PowerShell UAC 昇格) |
 | CA インストール認証 | macOS パスワードダイアログ | UAC 昇格ダイアログ |
 | データ永続化 | `data_store_identifier` (WKWebsiteDataStore) | `data_directory` (ファイルベース) |
@@ -76,8 +76,13 @@ KanColle Browser における macOS / Windows のプラットフォーム差異�
 
 | プラットフォーム | コマンド |
 |----------------|---------|
-| macOS | `security find-certificate -c "KanColle Browser CA"` |
-| Windows | `certutil -verifystore Root "KanColle Browser CA"` |
+| macOS | `security find-certificate -a -Z -c "KanColle Browser CA"` の `SHA-1 hash:` 行 |
+| Windows | `certutil -verifystore Root <SHA-1指紋>` |
+
+`ca.cert.pem` の SHA-1 指紋を求め、信頼ストアにその証明書自体があるかを調べる。名前では照合しない。
+データフォルダーを作り直すと認証局が再生成され、同名の古い証明書だけが信頼ストアに残る。
+名前で照合するとこの状態を登録済みと誤り、ゲームは `ERR_CERT_AUTHORITY_INVALID` で真っ白になる (2026-12-13 に発生、修正)。
+`ca.cert.pem` を読めない場合は未登録として扱う。古い同名の証明書は削除しない。
 
 ### 3.3 証明書のインストール (`install_ca_cert`)
 

@@ -64,7 +64,7 @@ proxy ready (event)
 
 #### 3. 起動時 CA確認 (`lib.rs` setup or run handler)
 - `tauri-plugin-dialog` 追加 (Cargo.toml + plugin初期化)
-- proxy ready 後に `ca::is_ca_installed()` 確認
+- proxy ready 後に `ca::is_ca_installed(app)` 確認 (SHA-1指紋で照合)
 - 未済 → `ask("CA証明書が未インストールです。インストールしますか?", ...)` 
   - Yes → `ca::install_ca_cert()`
   - No → `app.exit(0)`
