@@ -128,6 +128,14 @@ html, body {
 .minimap-map-inner > * {
   pointer-events: none;
 }
+.minimap-status {
+  position: absolute; left: 0; top: 0; width: 100%; height: 100%;
+  display: none; align-items: center; justify-content: center;
+  color: #78909c; font-size: 11px;
+}
+/* A line stays dim until the fleet reaches its spot. */
+.minimap-line { filter: grayscale(100%); opacity: 0.4; }
+.minimap-line.visited { filter: none; opacity: 1; }
 .minimap-current-node {
   padding: 4px 8px;
   font-size: 13px;
@@ -163,8 +171,6 @@ html, body {
   var minimapRoot = document.getElementById('minimap-root');
   var edgesData = null;
   var currentMapDisplay = null;
-  var mapSprites = { bg: null, point: null, routes: [] };
-  var mapInfo = null;
 
   // Load edges data
   fetch('edges.json').then(function(r) { return r.json(); }).then(function(d) {
@@ -226,155 +232,188 @@ html, body {
     });
   };
 
-  // Minimap: called from Rust via eval
+  // --- Minimap ---------------------------------------------------------
+  // The backend returns the layout and the whole sprite sheet once per map
+  // (`get_map_layout`). The sheet is cropped with nested SVG viewBoxes and the
+  // static map is built once; later updates touch only the visited state.
+  var MAP_W = 1200, MAP_H = 720;
+  // The game caches the map files a few seconds after the sortie starts,
+  // later than the first update, so keep asking until they are there.
+  var LOAD_ATTEMPTS = 120, LOAD_INTERVAL_MS = 500;
+  var loadToken = 0;
+  var loading = false;
+  var mapLayout = null;
+  var lastNodes = [];
+
+  function esc(text) {
+    return String(text).replace(/[&<>"']/g, function(c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+
+  // Called from Rust via eval
   window.updateMinimap = function(mapDisplay, nodes) {
     minimapRoot.style.display = 'block';
-
+    lastNodes = nodes || [];
     if (mapDisplay !== currentMapDisplay) {
       currentMapDisplay = mapDisplay;
-      mapSprites = { bg: null, point: null, routes: [] };
-      mapInfo = null;
-      loadMapData(mapDisplay, function() {
-        renderMinimap(mapDisplay, nodes);
-      });
-    } else {
-      renderMinimap(mapDisplay, nodes);
+      mapLayout = null;
+      buildPanel();
+      startLoading(mapDisplay);
+    } else if ((!mapLayout || !mapLayout.ready) && !loading) {
+      startLoading(mapDisplay);
     }
+    renderNodes();
   };
 
   window.hideMinimap = function() {
+    loadToken++;
+    loading = false;
     minimapRoot.style.display = 'none';
+    minimapRoot.innerHTML = '';
     currentMapDisplay = null;
-    mapInfo = null;
-    mapSprites = { bg: null, point: null, routes: [] };
+    mapLayout = null;
+    lastNodes = [];
   };
 
-  function loadMapData(mapDisplay, callback) {
-    var parts = mapDisplay.split('-');
-    var area = String(parseInt(parts[0], 10) || 0).padStart(3, '0');
-    var map = String(parseInt(parts[1], 10) || 0).padStart(2, '0');
-    var infoPath = 'kcs2/resources/map/' + area + '/' + map + '_info.json';
-    var atlasPath = 'kcs2/resources/map/' + area + '/' + map + '_image.json';
+  function startLoading(mapDisplay) {
+    var token = ++loadToken;
+    loading = true;
+    setStatus('マップデータ取得中…');
 
-    Promise.all([
-      T.invoke('get_cached_resource', { path: infoPath }),
-      T.invoke('get_cached_resource', { path: atlasPath })
-    ]).then(function(results) {
-      var infoStr = results[0];
-      var atlasStr = results[1];
-      if (!infoStr) { callback(); return; }
-
-      var info = JSON.parse(infoStr);
-      mapInfo = info;
-
-      var atlas = null;
-      if (atlasStr) { try { atlas = JSON.parse(atlasStr); } catch(e) {} }
-
-      var prefix = 'map' + area + map + '_';
-      var result = { bg: null, point: null, routes: [] };
-      var promises = [];
-
-      if (info.bg && info.bg[0]) {
-        promises.push(
-          T.invoke('get_map_sprite', { mapDisplay: mapDisplay, frameName: info.bg[0] })
-            .then(function(uri) { if (uri) result.bg = uri; })
-            .catch(function() {})
-        );
+    function finish(layout) {
+      loading = false;
+      mapLayout = layout && (layout.ready || layout.spots.length) ? layout : null;
+      if (mapLayout) {
+        setStatus('');
+        renderStatic();
+        renderNodes();
+      } else {
+        setStatus('マップデータ未取得');
       }
-      if (info.bg && info.bg[1]) {
-        promises.push(
-          T.invoke('get_map_sprite', { mapDisplay: mapDisplay, frameName: info.bg[1] })
-            .then(function(uri) { if (uri) result.point = uri; })
-            .catch(function() {})
-        );
-      }
+    }
 
-      var spotsWithLine = info.spots.filter(function(s) { return s.line; });
-      for (var i = 0; i < spotsWithLine.length; i++) {
-        (function(idx) {
-          var spot = spotsWithLine[idx];
-          var frameName = (spot.line && spot.line.img) ? spot.line.img : ('route_' + (idx + 1));
-          var fullFrameName = prefix + frameName;
-          var frame = atlas && atlas.frames && atlas.frames[fullFrameName] ? atlas.frames[fullFrameName].frame : null;
-          if (frame && spot.line) {
-            var rx = spot.x + spot.line.x;
-            var ry = spot.y + spot.line.y;
-            promises.push(
-              T.invoke('get_map_sprite', { mapDisplay: mapDisplay, frameName: frameName, tintCyan: false, routeIdx: idx + 1, spotNo: spot.no })
-                .then(function(uri) {
-                  if (uri) result.routes.push({ uri: uri, x: rx, y: ry, w: frame.w, h: frame.h, spotNo: spot.no });
-                })
-                .catch(function() {})
-            );
-          }
-        })(i);
-      }
-
-      Promise.all(promises).then(function() {
-        mapSprites = result;
-        callback();
+    function attempt(n) {
+      if (!T) { finish(null); return; }
+      T.invoke('get_map_layout', { mapDisplay: mapDisplay }).then(function(layout) {
+        if (token !== loadToken) return;
+        if (layout.ready || n + 1 >= LOAD_ATTEMPTS) { finish(layout); return; }
+        if (layout.spots.length && !mapLayout) {
+          // The cells are known before the sheet is: show them meanwhile.
+          mapLayout = layout;
+          setStatus('');
+          renderStatic();
+          renderNodes();
+        }
+        setTimeout(function() { if (token === loadToken) attempt(n + 1); }, LOAD_INTERVAL_MS);
+      }).catch(function() {
+        if (token === loadToken) finish(null);
       });
-    }).catch(function() { callback(); });
+    }
+    attempt(0);
   }
 
-  function renderMinimap(mapDisplay, nodes) {
-    if (!mapInfo) {
-      minimapRoot.innerHTML = '<div class="minimap-panel"><div style="padding:10px;text-align:center;color:#78909c;font-size:11px;">\u30DE\u30C3\u30D7\u30C7\u30FC\u30BF\u672A\u53D6\u5F97</div></div>';
-      return;
+  function buildPanel() {
+    minimapRoot.innerHTML =
+      '<div class="minimap-panel">'
+      + '<div class="minimap-titlebar" id="minimap-drag"><div class="minimap-titlebar-grip"></div></div>'
+      + '<div class="minimap-map"><div class="minimap-map-inner">'
+      + '<svg id="minimap-svg" style="position:absolute;left:0;top:0;width:100%;height:100%;" viewBox="0 0 ' + MAP_W + ' ' + MAP_H + '">'
+      + '<g id="minimap-static"></g></svg>'
+      // The pulsing ring lives in its own SVG so its animation does not
+      // repaint the filtered sheet crops below it.
+      + '<svg style="position:absolute;left:0;top:0;width:100%;height:100%;" viewBox="0 0 ' + MAP_W + ' ' + MAP_H + '">'
+      + '<g id="minimap-nodes"></g></svg>'
+      + '<div id="minimap-status" class="minimap-status"></div>'
+      + '</div></div>'
+      + '<div class="minimap-current-node" id="minimap-current" style="display:none;"></div>'
+      + '<div class="minimap-resize" id="minimap-resize-handle"></div>'
+      + '</div>';
+    document.getElementById('minimap-drag').addEventListener('mousedown', onDragStart);
+    document.getElementById('minimap-resize-handle').addEventListener('mousedown', onResizeStart);
+  }
+
+  function setStatus(text) {
+    var status = document.getElementById('minimap-status');
+    if (!status) return;
+    status.textContent = text;
+    status.style.display = text ? 'flex' : 'none';
+  }
+
+  function crop(frame) {
+    return '<svg width="' + frame.w + '" height="' + frame.h + '" viewBox="'
+      + frame.x + ' ' + frame.y + ' ' + frame.w + ' ' + frame.h + '"><use href="#minimap-sheet"/></svg>';
+  }
+
+  // Same placement as the game client: lines turn about their top-left
+  // corner, route sprites about their centre.
+  function spriteTransform(sprite) {
+    var move = 'translate(' + sprite.x + ' ' + sprite.y + ')';
+    if (!sprite.r) return move;
+    return sprite.pivot === 'center'
+      ? move + ' rotate(' + sprite.r + ' ' + (sprite.frame.w / 2) + ' ' + (sprite.frame.h / 2) + ')'
+      : move + ' rotate(' + sprite.r + ')';
+  }
+
+  function renderStatic() {
+    var layer = document.getElementById('minimap-static');
+    if (!layer || !mapLayout) return;
+    var html = '';
+    if (mapLayout.ready) {
+      html += '<defs><image id="minimap-sheet" href="' + mapLayout.sheet + '" width="'
+        + mapLayout.sheet_w + '" height="' + mapLayout.sheet_h + '"/></defs>';
+      for (var i = 0; i < mapLayout.layers.length; i++) {
+        var frame = mapLayout.layers[i];
+        html += '<g transform="scale(' + (MAP_W / frame.w) + ' ' + (MAP_H / frame.h) + ')">' + crop(frame) + '</g>';
+      }
+      for (var j = 0; j < mapLayout.sprites.length; j++) {
+        var sprite = mapLayout.sprites[j];
+        html += '<g transform="' + spriteTransform(sprite) + '"'
+          + (sprite.is_line ? ' class="minimap-line" data-spot="' + sprite.spot_no + '"' : '')
+          + '>' + crop(sprite.frame) + '</g>';
+      }
+    } else {
+      // Sheet not cached: join the spots with plain lines.
+      for (var k = 0; k < mapLayout.spots.length; k++) {
+        var spot = mapLayout.spots[k];
+        if (!spot.line_start) continue;
+        html += '<line x1="' + spot.line_start[0] + '" y1="' + spot.line_start[1] + '" x2="' + spot.x + '" y2="' + spot.y
+          + '" stroke="rgba(64,192,216,0.5)" stroke-width="3" stroke-dasharray="8 6"/>';
+      }
     }
+    layer.innerHTML = html;
+  }
 
-    var visitedSet = {};
-    for (var i = 0; i < nodes.length; i++) visitedSet[nodes[i].cell_no] = true;
+  function renderNodes() {
+    var group = document.getElementById('minimap-nodes');
+    var current = document.getElementById('minimap-current');
+    if (!group || !current) return;
+    if (!mapLayout) { group.innerHTML = ''; current.style.display = 'none'; return; }
 
-    var currentNode = nodes.length > 0 ? nodes[nodes.length - 1] : null;
-    var currentLabel = currentNode ? (getNodeLabel(mapDisplay, currentNode.cell_no) || String(currentNode.cell_no)) : null;
+    var nodes = lastNodes;
+    var visited = {};
+    for (var i = 0; i < nodes.length; i++) visited[nodes[i].cell_no] = true;
+
+    var lines = document.querySelectorAll('#minimap-static .minimap-line');
+    for (var l = 0; l < lines.length; l++) {
+      lines[l].classList.toggle('visited', !!visited[lines[l].getAttribute('data-spot')]);
+    }
 
     var spotMap = {};
-    for (var i = 0; i < mapInfo.spots.length; i++) {
-      spotMap[mapInfo.spots[i].no] = mapInfo.spots[i];
-    }
+    for (var s = 0; s < mapLayout.spots.length; s++) spotMap[mapLayout.spots[s].no] = mapLayout.spots[s];
 
-    var html = '<div class="minimap-panel">'
-      + '<div class="minimap-titlebar" id="minimap-drag"><div class="minimap-titlebar-grip"></div></div>'
-      + '<div class="minimap-map"><div class="minimap-map-inner">';
-
-    // Background
-    if (mapSprites.bg) {
-      html += '<img src="' + mapSprites.bg + '" style="position:absolute;left:0;top:0;width:100%;height:100%;" />';
-    }
-
-    // Point overlay
-    if (mapSprites.point) {
-      html += '<img src="' + mapSprites.point + '" style="position:absolute;left:0;top:0;width:100%;height:100%;z-index:1;" />';
-    }
-
-    // Route sprites
-    for (var i = 0; i < mapSprites.routes.length; i++) {
-      var r = mapSprites.routes[i];
-      var visited = !!visitedSet[r.spotNo];
-      html += '<img src="' + r.uri + '" style="position:absolute;'
-        + 'left:' + (r.x / 1200 * 100) + '%;top:' + (r.y / 720 * 100) + '%;'
-        + 'width:' + (r.w / 1200 * 100) + '%;height:' + (r.h / 720 * 100) + '%;'
-        + 'z-index:2;filter:' + (visited ? 'none' : 'grayscale(100%) opacity(40%)') + ';" />';
-    }
-
-    // SVG overlay for visited cells
-    html += '<svg style="position:absolute;left:0;top:0;width:100%;height:100%;z-index:3;" viewBox="0 0 1200 720">';
-    for (var i = 0; i < nodes.length; i++) {
-      var node = nodes[i];
+    var html = '';
+    for (var n = 0; n < nodes.length; n++) {
+      var node = nodes[n];
       var spot = spotMap[node.cell_no];
       if (!spot) continue;
-      var label = getNodeLabel(mapDisplay, node.cell_no) || String(node.cell_no);
-      var isCurrent = currentNode && node.cell_no === currentNode.cell_no && i === nodes.length - 1;
+      var label = getNodeLabel(currentMapDisplay, node.cell_no) || String(node.cell_no);
       var isBoss = node.event_id === 5 || node.event_kind === 5;
-      var color = getNodeColor(node);
       var r = isBoss ? 18 : 14;
       var fontSize = label.length > 2 ? 9 : (isBoss ? 14 : 11);
-
-      html += '<g>';
-      html += '<circle cx="' + spot.x + '" cy="' + spot.y + '" r="' + r + '" fill="' + color + '" stroke="#fff" stroke-width="1.5" />';
-      html += '<text x="' + spot.x + '" y="' + spot.y + '" text-anchor="middle" dominant-baseline="central" fill="#fff" font-size="' + fontSize + '" font-weight="bold" style="pointer-events:none;">' + label + '</text>';
-      if (isCurrent) {
+      html += '<g><circle cx="' + spot.x + '" cy="' + spot.y + '" r="' + r + '" fill="' + getNodeColor(node) + '" stroke="#fff" stroke-width="1.5" />'
+        + '<text x="' + spot.x + '" y="' + spot.y + '" text-anchor="middle" dominant-baseline="central" fill="#fff" font-size="' + fontSize + '" font-weight="bold">' + esc(label) + '</text>';
+      if (n === nodes.length - 1) {
         html += '<circle cx="' + spot.x + '" cy="' + spot.y + '" r="22" fill="none" stroke="#ffeb3b" stroke-width="3">'
           + '<animate attributeName="r" values="20;26;20" dur="1.5s" repeatCount="indefinite" />'
           + '<animate attributeName="opacity" values="1;0.5;1" dur="1.5s" repeatCount="indefinite" />'
@@ -382,29 +421,16 @@ html, body {
       }
       html += '</g>';
     }
-    html += '</svg>';
+    group.innerHTML = html;
 
-    html += '</div>'; // .minimap-map-inner
-    html += '</div>'; // .minimap-map
-
-    if (currentLabel) {
-      var currentIsBoss = currentNode && (currentNode.event_id === 5 || currentNode.event_kind === 5);
-      html += '<div class="minimap-current-node">\u73FE\u5728: <span class="minimap-node-label">' + currentLabel + (currentIsBoss ? '\uFF08\u30DC\u30B9\uFF09' : '') + '</span></div>';
-    }
-
-    html += '<div class="minimap-resize" id="minimap-resize-handle"></div>';
-    html += '</div>'; // .minimap-panel
-    minimapRoot.innerHTML = html;
-
-    // Attach drag handler to title bar
-    var dragBar = document.getElementById('minimap-drag');
-    if (dragBar) {
-      dragBar.addEventListener('mousedown', onDragStart);
-    }
-    // Attach resize handler
-    var resizeHandle = document.getElementById('minimap-resize-handle');
-    if (resizeHandle) {
-      resizeHandle.addEventListener('mousedown', onResizeStart);
+    var last = nodes.length > 0 ? nodes[nodes.length - 1] : null;
+    if (last) {
+      var lastLabel = getNodeLabel(currentMapDisplay, last.cell_no) || String(last.cell_no);
+      var lastIsBoss = last.event_id === 5 || last.event_kind === 5;
+      current.innerHTML = '現在: <span class="minimap-node-label">' + esc(lastLabel) + (lastIsBoss ? '（ボス）' : '') + '</span>';
+      current.style.display = 'block';
+    } else {
+      current.style.display = 'none';
     }
   }
 

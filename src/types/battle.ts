@@ -87,25 +87,3 @@ export interface BattleLogsResponse {
   records: SortieRecord[];
   total: number;
 }
-
-export interface MapSpot {
-  no: number;
-  x: number;
-  y: number;
-  line?: { x: number; y: number; img?: string };
-}
-
-export interface MapInfo {
-  bg: string[];
-  spots: MapSpot[];
-}
-
-export interface AtlasFrame {
-  frame: { x: number; y: number; w: number; h: number };
-}
-
-export interface MapSprites {
-  bg?: string;         // terrain background
-  point?: string;      // cell markers overlay (red dots)
-  routes: { uri: string; x: number; y: number; w: number; h: number; spotNo: number; isVisited?: boolean }[]; // route connection sprites
-}

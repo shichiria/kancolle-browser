@@ -373,7 +373,7 @@ useEffect(() => {
 | `get_quest_progress` | `Vec<QuestProgressSummary>` | GameState.history.quest_progress |
 | `update_quest_progress` | `bool` | GameState 更新 + ファイル保存 |
 | `get_cached_resource` | `String` (data URI / JSON) | local/cache/ ディスク |
-| `get_map_sprite` | `String` (data URI) | local/cache/ + 画像切り出し |
+| `get_map_layout` | `MapLayout` (配置 + スプライト表の data URI) | local/cache/ のマップ定義・スプライト表 |
 | `get_drive_status` | `SyncStatus` | GameState.sync_notifier + manifest |
 
 ### コマンド呼出フロー

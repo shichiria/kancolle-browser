@@ -509,28 +509,6 @@ export interface BattleLogsResponse {
   records: SortieRecord[];
   total: number;
 }
-
-export interface MapSpot {
-  no: number;
-  x: number;
-  y: number;
-  line?: { x: number; y: number; img?: string };
-}
-
-export interface MapInfo {
-  bg: string[];
-  spots: MapSpot[];
-}
-
-export interface AtlasFrame {
-  frame: { x: number; y: number; w: number; h: number };
-}
-
-export interface MapSprites {
-  bg?: string;
-  point?: string;
-  routes: { uri: string; x: number; y: number; w: number; h: number; spotNo: number; isVisited?: boolean }[];
-}
 ```
 
 ### src/types/ship.ts

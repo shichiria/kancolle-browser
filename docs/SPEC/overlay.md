@@ -209,8 +209,8 @@ fn get_formation_button_rect(formation: i32, _ship_count: usize)
 
 ### overlay.html 側のミニマップ描画
 
-1. マップデータ読み込み (`_info.json` + `_image.json`) をTauriコマンド経由で取得
-2. スプライト画像 (背景、セルマーカー、ルート接続線) を `get_map_sprite` で取得
+1. `get_map_layout` で配置とスプライト表を取得（未キャッシュなら再取得。下の「マップ描画」参照）
+2. スプライト表を入れ子の SVG で切り出して背景・線を描画（マップごとに1回）
 3. SVG でノード円+ラベルを描画
    - 色: `CELL_COLORS` (戦闘=赤、ボス=濃赤、資源=黄、等)
    - 現在ノード: 黄色パルスアニメーション
@@ -314,3 +314,46 @@ const MACOS_TITLEBAR_HEIGHT: f64 = 28.0;  // macOS のみ (Windows: 0.0)
 - ウィンドウサイズを `GAME_WIDTH * zoom x (GAME_HEIGHT * zoom + CONTROL_BAR + TITLEBAR)` に変更
 - **オーバーレイは意図的にリサイズしない** (1x1px のまま。リサイズすると入力をブロックする)
 - ミニマップ有効時は `show_minimap_overlay` で再配置
+
+## マップ描画（ミニマップ・出撃詳細で共通、2026-12-13 見直し）
+
+**ファイル**: `src-tauri/src/map_layout.rs`（配置の組み立て）、`commands/cache.rs` の `get_map_layout`、`public/overlay.html`、`src/utils/mapLayout.ts`、`src/components/battle/MapRouteView.tsx`
+
+### 取得
+
+`get_map_layout(map_display)` が `local/cache/kcs2/resources/map/{海域3桁}/{マップ2桁}_info.json`・`_image.json`・`_image.png` を読み、配置とスプライト表全体（data URI）を1回で返す。
+
+- `ready=false`: 3ファイルがそろっていない。`_info.json` だけ読めた場合は `spots` を返す
+- PNG は末尾の IEND チャンクまで書かれている場合だけ使う。プロキシはキャッシュをその場で書き込むため、書き込み途中のファイルを読むことがある
+- `missing`: 定義が参照するがスプライト表にないフレーム名（警告ログに出す）
+
+### 再取得（必須）
+
+ゲームがマップのファイルを要求するのは `api_req_map/start` の後で、最初のミニマップ更新より遅い（2026-12-13 の 1-5 では約2秒後）。初めて出撃するマップでは最初の取得が必ず `ready=false` になる。
+
+- ミニマップ: `ready` になるまで500ms間隔で最大120回取得する。その間は「マップデータ取得中…」を表示する。マップ変更・非表示で打ち切る
+- 出撃詳細: 1秒間隔で最大30回
+
+修正前は最初の1回で読めないと同じマップでは読み直さず、「マップデータ未取得」のまま出撃が終わった。
+
+### スプライトの決め方（元クライアント `MapView.addSpot` に合わせる）
+
+| 対象 | フレーム名 | 位置 | 回転 |
+|---|---|---|---|
+| 線 (`spot.line`) | `line.img` が空でなければ `map{key}_{img}`、なければ `map{key}_route_{spot.no}` | `spot + line.(x,y)` が左上 | `line.r` 度、左上を軸 |
+| ルート (`spot.route`) | `map{key}_{route.img}` | `spot + route.(x,y)` が左上 | `route.r` 度、中心を軸 |
+
+線の番号は地点番号 `spot.no` で決まる。線を持つ地点の中での順番ではない（修正前は順番で決めていたため、地点番号が連続しないマップで別の線を描く）。
+
+### 描画
+
+スプライト表を `<image>` として1つだけ置き、入れ子の `<svg viewBox>` で必要な矩形を切り出す。フレームごとにバックエンドで PNG を復号・切り出し・再符号化する方式（1-5 で9回）はやめた。ミニマップは地図部分をマップごとに1回だけ組み立て、進撃時は通過状態とセルだけを更新する。
+
+### 未確認・未対応
+
+- `spot.route` と回転 `r` の描画は、該当データを持つマップで表示を確認していない（確認済みは 1-5 のみで、どちらも持たない）
+- macOS (WKWebView) での表示は未確認。SVG 内の要素に CSS の `filter: grayscale` が効かない場合、未通過の線は不透明度40%のカラー表示になる
+- 定義の地点1件が読めない形式でも、その地点だけを飛ばして残りを描く。定義全体が読めない場合は警告ログを出して未取得として扱う
+
+- 敵艦隊アイコン（`enemies`）は描かない
+- イベント海域でゲージ段階ごとに追加される定義・スプライト表は読まない。該当ファイルの命名は現行クライアントで未確認

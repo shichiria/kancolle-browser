@@ -13,6 +13,7 @@ mod expedition;
 mod game_window;
 mod improvement;
 mod log_io;
+mod map_layout;
 mod migration;
 mod mouse_hook;
 mod nozaki_timer;
@@ -326,7 +327,7 @@ pub fn run() {
             cookie::clear_cookies,
             commands::cache::reset_browser_data,
             commands::cache::get_cached_resource,
-            commands::cache::get_map_sprite,
+            commands::cache::get_map_layout,
             commands::cache::clear_resource_cache,
             commands::cache::clear_browser_cache,
             game_window::set_game_zoom,
