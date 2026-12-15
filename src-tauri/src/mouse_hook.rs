@@ -961,8 +961,39 @@ mod tests {
     #[test]
     fn game_clicks_are_normalized_at_any_zoom() {
         assert_eq!(normalize_game_click(1200, 748, 600, 388), Some((600, 360)));
-        assert_eq!(normalize_game_click(600, 388, 300, 208), Some((600, 360)));
-        assert_eq!(normalize_game_click(600, 388, 599, 387), Some((1198, 718)));
+        // 50%: the page zoom halves the control bar too, so the client area is
+        // 600x374 with the game at y 14..374.
+        assert_eq!(game_content_rect(600, 374).unwrap().top, 14);
+        assert_eq!(normalize_game_click(600, 374, 300, 13), None);
+        assert_eq!(normalize_game_click(600, 374, 300, 194), Some((600, 360)));
+        assert_eq!(normalize_game_click(600, 374, 599, 373), Some((1198, 718)));
+        // 200%: bar 56px, game at y 56..1496.
+        assert_eq!(game_content_rect(2400, 1496).unwrap().top, 56);
+        assert_eq!(
+            normalize_game_click(2400, 1496, 1200, 776),
+            Some((600, 360))
+        );
+    }
+
+    #[test]
+    fn the_game_sits_under_the_zoomed_control_bar_at_every_offered_zoom() {
+        // Client sizes the game window gets (game_window_inner_size), at 100%
+        // and 150% display scaling. The bar is 28 CSS px, scaled like the page.
+        for display_scale in [1.0, 1.5] {
+            for zoom in [0.5, 0.67, 0.75, 1.0, 1.25, 1.5, 2.0] {
+                let factor: f64 = zoom * display_scale;
+                let width = (1200.0 * factor).round() as i32;
+                let height = (748.0 * factor).round() as i32;
+                let rect = game_content_rect(width, height).unwrap();
+                let bar = 28.0 * factor;
+                assert!(
+                    (rect.top as f64 - bar).abs() <= 1.0,
+                    "zoom {zoom} scale {display_scale}: top {} bar {bar}",
+                    rect.top
+                );
+                assert!((rect.height as f64 - 720.0 * factor).abs() <= 1.0);
+            }
+        }
     }
 
     #[cfg(target_os = "windows")]

@@ -375,7 +375,8 @@ pub(crate) fn show_expedition_notification(
     let phys_size = game_win.inner_size().map_err(|e| e.to_string())?;
 
     let notify_h = EXPEDITION_NOTIFY_BASE_H + notifications.len() as f64 * EXPEDITION_NOTIFY_ITEM_H;
-    let top_offset = MACOS_TITLEBAR_HEIGHT + CONTROL_BAR_HEIGHT + EXPEDITION_NOTIFY_MARGIN;
+    let top_offset =
+        MACOS_TITLEBAR_HEIGHT + scaled_control_bar_height(&app) + EXPEDITION_NOTIFY_MARGIN;
 
     let x = phys_pos.x + phys_size.width as i32
         - ((EXPEDITION_NOTIFY_W + EXPEDITION_NOTIFY_MARGIN) * scale) as i32;
@@ -455,7 +456,8 @@ pub(crate) fn reposition_expedition_notification(app: &tauri::AppHandle) {
         Err(_) => return,
     };
 
-    let top_offset = MACOS_TITLEBAR_HEIGHT + CONTROL_BAR_HEIGHT + EXPEDITION_NOTIFY_MARGIN;
+    let top_offset =
+        MACOS_TITLEBAR_HEIGHT + scaled_control_bar_height(app) + EXPEDITION_NOTIFY_MARGIN;
     let x = phys_pos.x + phys_size.width as i32
         - ((EXPEDITION_NOTIFY_W + EXPEDITION_NOTIFY_MARGIN) * scale) as i32;
     let y = phys_pos.y + (top_offset * scale) as i32;
@@ -483,7 +485,8 @@ pub(crate) fn show_exercise_notification(
     let phys_pos = game_win.inner_position().map_err(|e| e.to_string())?;
     let phys_size = game_win.inner_size().map_err(|e| e.to_string())?;
     let x = phys_pos.x + (phys_size.width as i32 - (EXERCISE_NOTIFY_W * scale) as i32) / 2;
-    let top_offset = MACOS_TITLEBAR_HEIGHT + CONTROL_BAR_HEIGHT + EXERCISE_NOTIFY_MARGIN;
+    let top_offset =
+        MACOS_TITLEBAR_HEIGHT + scaled_control_bar_height(app) + EXERCISE_NOTIFY_MARGIN;
     let y = phys_pos.y + (top_offset * scale) as i32;
 
     notify_win
@@ -553,7 +556,8 @@ pub(crate) fn reposition_exercise_notification(app: &tauri::AppHandle) {
     };
     let scale = game_win.scale_factor().unwrap_or(1.0);
     let x = phys_pos.x + (phys_size.width as i32 - (EXERCISE_NOTIFY_W * scale) as i32) / 2;
-    let top_offset = MACOS_TITLEBAR_HEIGHT + CONTROL_BAR_HEIGHT + EXERCISE_NOTIFY_MARGIN;
+    let top_offset =
+        MACOS_TITLEBAR_HEIGHT + scaled_control_bar_height(app) + EXERCISE_NOTIFY_MARGIN;
     let y = phys_pos.y + (top_offset * scale) as i32;
     let _ = notify_win.set_position(tauri::PhysicalPosition::new(x, y));
 }
@@ -620,4 +624,14 @@ pub(crate) fn reposition_formation_hint(app: &tauri::AppHandle) {
     if let Err(e) = hint_win.set_position(tauri::PhysicalPosition::new(screen_x, screen_y)) {
         log::warn!("[FormationHint] failed to reposition: {}", e);
     }
+}
+
+/// Height of the control bar in logical pixels. The page zoom scales it with
+/// the game, so everything placed below the bar must use this value.
+fn scaled_control_bar_height(app: &tauri::AppHandle) -> f64 {
+    let zoom = app
+        .try_state::<AppState>()
+        .map(|state| *crate::lock_or_recover(&state.overlay.game_zoom, "game_zoom"))
+        .unwrap_or(1.0);
+    CONTROL_BAR_HEIGHT * zoom
 }

@@ -1,6 +1,6 @@
 [package]
 name = "kancolle-browser"
-version = "0.5.7"
+version = "0.5.8"
 description = "Cross-platform KanColle Browser"
 authors = ["shichiria"]
 edition = "2021"

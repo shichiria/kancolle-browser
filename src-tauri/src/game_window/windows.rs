@@ -35,7 +35,128 @@ pub(crate) fn configure_webview(
         .additional_browser_args(&browser_args))
 }
 
-pub(crate) async fn prepare_navigation(_app: &AppHandle, _webview: &Webview<Wry>) {}
+/// Put the saved DMM session cookies back before the first DMM request.
+///
+/// WebView2 deletes cookies without an expiry when it starts, which logs the
+/// user out of DMM on every launch. See `cookie::session_cookie_cdp_params`.
+pub(crate) async fn prepare_navigation(app: &AppHandle, webview: &Webview<Wry>) {
+    const RESTORE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+    let params = crate::cookie::saved_session_cookie_params(app).await;
+    if params.is_empty() {
+        info!("No saved DMM session cookies to restore");
+        return;
+    }
+    let total = params.len();
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    let dispatched = webview.with_webview(move |webview| {
+        let restored = params
+            .iter()
+            .filter(|cookie| set_cookie_by_cdp(&webview, cookie))
+            .count();
+        let _ = sender.send(restored);
+    });
+    if let Err(error) = dispatched {
+        log::warn!("Cannot restore DMM session cookies: {error}");
+        return;
+    }
+    match tokio::time::timeout(RESTORE_TIMEOUT, receiver).await {
+        Ok(Ok(restored)) => info!("Restored {restored}/{total} DMM session cookies"),
+        Ok(Err(_)) => log::warn!("DMM session cookie restore ended without a result"),
+        Err(_) => log::warn!("DMM session cookie restore timed out"),
+    }
+}
+
+/// Set one cookie through CDP. `ICoreWebView2CookieManager` is not used: it
+/// rejects `SameSite=None` cookies scoped to a dotted domain.
+fn set_cookie_by_cdp(
+    webview: &tauri::webview::PlatformWebview,
+    cookie: &serde_json::Value,
+) -> bool {
+    let name = cookie["name"].as_str().unwrap_or_default();
+    let refused = |response: &str| {
+        serde_json::from_str::<serde_json::Value>(response)
+            .ok()
+            .and_then(|value| value.get("success").and_then(|v| v.as_bool()))
+            == Some(false)
+    };
+    match call_cdp(webview, "Network.setCookie", cookie.to_string()) {
+        Ok(response) if !refused(&response) => true,
+        Ok(_) => {
+            log::warn!("Browser refused restored cookie {name}");
+            false
+        }
+        Err(error) => {
+            log::warn!("Failed to restore cookie {name}: {error}");
+            false
+        }
+    }
+}
+
+/// Every cookie in the game profile as CDP reports it, or `None` on failure.
+///
+/// The response holds every cookie value, so it is never logged or returned
+/// inside an error.
+pub(crate) fn all_cookies_by_cdp(webview: &Webview<Wry>) -> Option<Vec<serde_json::Value>> {
+    const LISTING_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
+    let (sender, receiver) = std::sync::mpsc::channel();
+    webview
+        .with_webview(move |webview| {
+            let _ = sender.send(call_cdp(
+                &webview,
+                "Network.getAllCookies",
+                "{}".to_string(),
+            ));
+        })
+        .ok()?;
+    let response = match receiver.recv_timeout(LISTING_TIMEOUT) {
+        Ok(Ok(response)) => response,
+        Ok(Err(error)) => {
+            log::warn!("Network.getAllCookies failed: {error}");
+            return None;
+        }
+        Err(_) => {
+            log::warn!("Network.getAllCookies timed out");
+            return None;
+        }
+    };
+    let cookies = serde_json::from_str::<serde_json::Value>(&response)
+        .ok()
+        .and_then(|value| value.get("cookies").and_then(|v| v.as_array()).cloned());
+    if cookies.is_none() {
+        log::warn!("Network.getAllCookies returned no cookie list");
+    }
+    cookies
+}
+
+/// Run one CDP method on the UI thread and return its JSON response.
+///
+/// WebView2 reports a protocol error through the failing HRESULT of the
+/// completion. The error text is that HRESULT only, never the response body.
+fn call_cdp(
+    webview: &tauri::webview::PlatformWebview,
+    method: &str,
+    params: String,
+) -> Result<String, String> {
+    let core = unsafe { webview.controller().CoreWebView2() }.map_err(|e| e.to_string())?;
+    let method = HSTRING::from(method);
+    let response = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+    let captured = response.clone();
+    CallDevToolsProtocolMethodCompletedHandler::wait_for_async_operation(
+        Box::new(move |handler| unsafe {
+            core.CallDevToolsProtocolMethod(&method, &HSTRING::from(&params), &handler)
+                .map_err(WebView2Error::WindowsError)
+        }),
+        Box::new(move |result, body| {
+            result?;
+            *captured.borrow_mut() = body;
+            Ok(())
+        }),
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(response.take())
+}
 
 /// Override both the User-Agent header and User-Agent Client Hints before DMM
 /// navigation. `WebviewBuilder::user_agent` does not replace Sec-CH-UA, which

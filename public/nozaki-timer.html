@@ -61,12 +61,18 @@ html, body, #status-root {
   border-color: #ff7979;
 }
 .cond-badge.candidate {
-  width: 23px;
+  width: 20px;
   height: 18px;
   border-width: 1px;
-  border-radius: 11px;
+  border-radius: 9px;
+  /* The marker starts 1px to the right: keep the shadow under the badge. */
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
   font-size: 11px;
   line-height: 16px;
+}
+.cond-badge.candidate.three-digit {
+  font-size: 10px;
+  letter-spacing: -0.5px;
 }
 .timer {
   width: 108px;
@@ -139,14 +145,20 @@ html, body, #status-root {
   var timerElements = [];
   var intervalId = null;
   var renderedStatus = null;
+  // All positions are game-canvas pixels (1200x720) measured on the original
+  // client's display tree; see docs/SPEC/overlay.md "認識結果バッジの配置".
+  // Fleet card banner: x 424..664 (+513 per column), y 216..276 (+168 per row).
+  // The badge sits 2px inside its top-right corner.
   var condPositions = [
-    [607, 218], [1120, 218],
-    [607, 386], [1120, 386],
-    [607, 554], [1120, 554]
+    [604, 218], [1117, 218],
+    [604, 386], [1117, 386],
+    [604, 554], [1117, 554]
   ];
   var candidateCondPositions = Array.from({ length: 10 }, function(_, index) {
-    // Left gutter, before the in-fleet marker. Never cover names or level digits.
-    return [529, 232 + index * 43];
+    // Ship list row: the paper starts at x 538 (536..537 is the panel's gold
+    // edge) and the in-fleet marker at x 559, centred on y 243 + 43 * row.
+    // 538..558 leaves 1px before the marker and never reaches the name.
+    return [538, 234 + index * 43];
   });
 
   function buildCards() {
@@ -200,7 +212,8 @@ html, body, #status-root {
     candidateCondData.slice(0, 10).forEach(function(value, index) {
       var position = candidateCondPositions[index];
       var badge = document.createElement("div");
-      badge.className = "cond-badge candidate " + condClass(value);
+      badge.className = "cond-badge candidate " + condClass(value) +
+        (String(value).length > 2 ? " three-digit" : "");
       badge.style.left = position[0] + "px";
       badge.style.top = position[1] + "px";
       badge.textContent = String(value);
@@ -270,7 +283,10 @@ html, body, #status-root {
       var large=star.tier==='large';
       badge.style.cssText='position:absolute;color:#ffdc65;background:rgba(30,28,20,.85);border:1px solid #d8ad43;border-radius:50%;width:22px;height:22px;line-height:22px;text-align:center;pointer-events:none;text-shadow:0 1px 2px #000';
       badge.style.fontSize=large?'23px':'14px';badge.style.fontWeight=large?'900':'normal';
-      badge.style.left='530px';badge.style.top=(207+45*star.row)+'px';
+      // Equipment list row: icon frame x 543..597, y 189..243 (+45 per row), so
+      // the icon centre is y 216 and the row centre y 217.5. The widest icon
+      // art starts at x 546.6; 523..545 stays clear of every icon.
+      badge.style.left='523px';badge.style.top=(206+45*star.row)+'px';
       var label=large?'大★：同種の所持装備の最高補正スコアの80%以上':'小★：プラスの装備ボーナスあり';
       if(Number.isInteger(star.score))label+='（補正合計 '+star.score+'）';
       if(star.reference)label+=' / '+star.reference;

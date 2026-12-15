@@ -57,7 +57,7 @@ KanColle Browser における macOS / Windows のプラットフォーム差異�
 | 陣形ヒント座標補正 | `dx += 6*scale`, `dy += 30*scale` | 補正なし |
 | DOM 初期化 | 即時注入可能 | `MutationObserver` で DOM 出現を待機 |
 | プロキシバイパス | なし (全通信が hudsucker 経由) | DMM 系ドメインをバイパス (`--proxy-bypass-list`, ログインループ回避) |
-| Cookie 復元 | ネイティブ `set_cookie` (WKHTTPCookieStore) | `data_directory` プロファイルの実質永続化 + JS注入フォールバック |
+| Cookie 復元 | ネイティブ `set_cookie` (WKHTTPCookieStore) | 期限付きは `data_directory` プロファイルが保持。セッション Cookie だけ CDP `Network.setCookie` で復元 |
 | platform 固有依存 | `objc2 0.6`, `objc2-foundation 0.3` | `webview2-com 0.38`, `windows-core 0.61` |
 
 ---
@@ -164,8 +164,12 @@ core8.SetIsMuted(muted);
 
 `save_game_cookies` / `ExitRequested` ハンドラは `cookie::collect_dmm_cookies` を使用:
 
-1. `cookies()` で **全 Cookie を列挙**し、DMM ドメイン（`dmm.com` / `dmm.co.jp`）の後方一致フィルタで抽出
-2. `local/dmm_cookies.json` に永続化（`name`/`value`/`domain`/`path`/`http_only`/`secure`）
+1. **全 Cookie を列挙**し、DMM ドメイン（`dmm.com` / `dmm.co.jp`）の後方一致フィルタで抽出
+   - macOS: `cookies()`
+   - Windows: CDP `Network.getAllCookies`（`game_window::browser_cookies`）。取得に失敗した回は保存せず、前回のファイルを残す。応答は全 Cookie の値を含むため、ログにもエラー文字列にも入れない
+2. `local/dmm_cookies.json` に永続化（`name`/`value`/`domain`/`path`/`http_only`/`secure`。Windows はさらに `session`/`host_only`/`same_site`）
+
+> **Windows で `cookies()` を使わない理由**: `cookie` クレートの `domain()` は先頭のドットを落とすため、「そのホスト限定」か「サブドメイン共有」かが保存データから分からなくなる。期限の有無（セッション Cookie かどうか）と合わせて CDP の値をそのまま保存する。
 
 > **`cookies_for_url()` を使わない理由**: wry 0.54 の WKWebView 実装はドメインを**完全一致**でフィルタするため、`.dmm.com` スコープのログインセッション Cookie が `www.dmm.com` 等の URL 照会から漏れる（macOS 自動ログイン不能の根本原因だった）。
 
@@ -173,14 +177,34 @@ core8.SetIsMuted(muted);
 
 | OS | 方式 |
 |----|------|
-| Windows | WebView2 の `data_directory` プロファイルで Cookie を保持する。保存JSONからのJavaScript再注入は、失効した認証値を延命してDMMの401ループを起こすため行わない |
+| Windows | 期限付き Cookie は WebView2 の `data_directory` プロファイルが保持する。期限のないセッション Cookie は WebView2 が起動時に削除するため、`prepare_navigation` が DMM への最初の遷移前に CDP `Network.setCookie` で戻す（下記） |
 | macOS | WKWebView はセッション Cookie を再起動間で保持せず、`document.cookie` 注入は `about:blank`（不透明オリジン）では無効・クロスドメイン/httpOnly 不可。そのため `restore_cookies_native` が **ネイティブ `set_cookie`（WKHTTPCookieStore）** で保存 Cookie を +365日期限に書き換えて DMM 遷移前に注入する |
+
+### Windows のセッション Cookie 復元（2026-12-15、v0.5.8）
+
+**症状**: 起動のたびに `play.games.dmm.com` から `accounts.dmm.com/service/login/password` へ飛ばされ、ログイン操作が必要だった（2026-12-13 の 9 回の起動すべて）。
+
+**原因**: DMM のログイン状態は `INT_SESID`・`INT_SESID_SECURE`・`login_session_id` など期限のない Cookie が持つ。Chromium は前回のセッションを復元する設定でない限り、起動時にこれらを削除する。プロファイルの Cookie 台帳（`EBWebView/Default/Network/Cookies`）で、`secid`・`login_secure_id` は約1年の期限付き、上記は期限なしであることを確認した。「`data_directory` がセッション Cookie を再起動間で保持する」という従来の記載は誤り。
+
+**復元の条件**（`cookie::session_cookie_cdp_params`）:
+
+- 対象は保存時に `session: true` だった Cookie だけ。期限付きの Cookie はプロファイルに残っているので書き換えない
+- 期限は付けない（復元後もセッション Cookie）。値は保存時のまま
+- `host_only: true` は CDP の `url` 指定、それ以外は先頭ドット付きの `domain` 指定で、DMM が付けた適用範囲を保つ
+- `SameSite` は保存値をそのまま渡す。`None` は `secure` のときだけ
+- `session`/`host_only` を持たない保存データ（旧版、`cookies()` 経由）は復元しない
+- 実行は起動後、DMM への最初の遷移の前に1回だけ。5秒で打ち切る
+- Cookie の値はログへ出さない（名前と件数だけ）
+
+**過去の失敗との違い**: 以前の `document.cookie` 注入は、全 Cookie を +365日の期限付きで書き直していた。失効した認証値が残り続け、全ページで実行した版ではログイン直後の新しい Cookie も上書きして、ログインループと 401 を起こした。今回は期限を延ばさず、遷移前の1回に限り、プロファイルに残っている Cookie には触れない。サーバー側でセッションが切れていれば DMM がログインページへ送り、ログイン後の値で保存し直される。
+
+**確認**: 実アプリで、ログイン済みの状態から再起動し、ログに `Restored 7/7 DMM session cookies`、続いてログインページを経由せず `api_start2` の読み込みまで進むことを確認した。アプリを強制終了した場合は終了時の保存が走らないため、最後に DMM ドメインへ遷移した時点の値で復元する。サーバー側でセッションが失効した後の挙動は実機で確認していない。
 
 ### プラットフォーム固有の注意点
 
 | 問題 | 説明 |
 |------|------|
-| WebView2 SameSite 制約 | ネイティブ `set_cookie` API は `SameSite=None` のドット付きドメイン Cookie を拒否する（Windows で native 注入を使わない理由） |
+| WebView2 SameSite 制約 | ネイティブ `set_cookie` API は `SameSite=None` のドット付きドメイン Cookie を拒否する（Windows の復元が CDP を使う理由） |
 | macOS ポート固定 | WKWebView はポート変更でオリジン不一致と判定し Cookie が消失するため、19080 に固定 |
 | アプリ終了時保存 | `RunEvent::ExitRequested` ハンドラで Cookie を同期保存 (async 不可のためブロッキング) |
 
@@ -353,7 +377,7 @@ WKWebView はプロキシポート変更でオリジン不一致と判定し、C
 
 ### Cookie の SameSite 制約
 
-WebView2 のネイティブ Cookie API は `SameSite=None` のドット付きドメイン Cookie を拒否する。`document.cookie` による JavaScript 直接注入で回避する方式を採用。
+WebView2 のネイティブ Cookie API は `SameSite=None` のドット付きドメイン Cookie を拒否する。セッション Cookie の復元は CDP `Network.setCookie` で行う（5節）。`document.cookie` 注入は使わない。
 
 ### Windows ブラウザデータ削除の制約
 

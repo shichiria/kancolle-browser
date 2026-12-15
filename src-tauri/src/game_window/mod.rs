@@ -140,17 +140,31 @@ fn proxy_port(app: &tauri::AppHandle) -> Result<u16, String> {
     }
 }
 
+/// Smallest zoom the control bar offers.
+const MIN_GAME_ZOOM: f64 = 0.5;
+
+/// Logical inner size of the game window at a page zoom.
+///
+/// The page zoom scales every CSS pixel of the game page, the 28px control bar
+/// included, so the bar and the 1200x720 game both grow by `zoom`. Keeping the
+/// bar at a fixed 28px here left a blank strip under the game below 100% and
+/// cut the bottom of the game off above 100%; it also broke the capture and
+/// click code, which locate the game at the bottom of the client area.
+fn game_window_inner_size(zoom: f64) -> (f64, f64) {
+    (
+        GAME_WIDTH * zoom,
+        (GAME_HEIGHT + CONTROL_BAR_HEIGHT) * zoom + MACOS_TITLEBAR_HEIGHT,
+    )
+}
+
 fn create_game_window(app: &tauri::AppHandle) -> Result<Window<Wry>, String> {
-    let width = GAME_WIDTH;
-    let height = GAME_HEIGHT + CONTROL_BAR_HEIGHT + MACOS_TITLEBAR_HEIGHT;
+    let (width, height) = game_window_inner_size(1.0);
+    let (min_width, min_height) = game_window_inner_size(MIN_GAME_ZOOM);
     WindowBuilder::new(app, "game")
         .title("KanColle")
         .focused(false)
         .inner_size(width, height)
-        .min_inner_size(
-            GAME_WIDTH * 0.5,
-            GAME_HEIGHT * 0.5 + CONTROL_BAR_HEIGHT + MACOS_TITLEBAR_HEIGHT,
-        )
+        .min_inner_size(min_width, min_height)
         .build()
         .map_err(|error| error.to_string())
 }
@@ -274,6 +288,12 @@ async fn create_game_webview(
     platform::apply_browser_identity(&webview, &browser)?;
     platform::install_diagnostics(&webview)?;
     Ok(webview)
+}
+
+/// Cookies of the game profile with their exact scope and lifetime.
+#[cfg(target_os = "windows")]
+pub(crate) fn browser_cookies(webview: &Webview<Wry>) -> Option<Vec<serde_json::Value>> {
+    platform::all_cookies_by_cdp(webview)
 }
 
 fn schedule_cookie_save(app: tauri::AppHandle) {
@@ -501,8 +521,7 @@ pub(crate) fn set_game_zoom(app: tauri::AppHandle, zoom: f64) -> Result<(), Stri
     game_webview
         .set_zoom(zoom)
         .map_err(|error| error.to_string())?;
-    let width = GAME_WIDTH * zoom;
-    let height = GAME_HEIGHT * zoom + CONTROL_BAR_HEIGHT + MACOS_TITLEBAR_HEIGHT;
+    let (width, height) = game_window_inner_size(zoom);
     window
         .set_size(tauri::LogicalSize::new(width, height))
         .map_err(|error| error.to_string())?;
@@ -551,6 +570,33 @@ pub(crate) fn get_game_mute(state: State<AppState>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_fits_the_zoomed_control_bar_and_game_exactly() {
+        assert_eq!(
+            game_window_inner_size(1.0),
+            (1200.0, 748.0 + MACOS_TITLEBAR_HEIGHT)
+        );
+        // Every zoom the control bar offers (game_init.js `kc-zoom`).
+        for zoom in [0.5, 0.67, 0.75, 1.0, 1.25, 1.5, 2.0] {
+            let (width, height) = game_window_inner_size(zoom);
+            let page_height = height - MACOS_TITLEBAR_HEIGHT;
+            // In page (CSS) pixels the window must show 28px of bar + 720px of game.
+            assert!((width / zoom - GAME_WIDTH).abs() < 1e-9, "zoom {zoom}");
+            assert!(
+                (page_height / zoom - (CONTROL_BAR_HEIGHT + GAME_HEIGHT)).abs() < 1e-9,
+                "zoom {zoom}"
+            );
+        }
+        let (min_width, min_height) = game_window_inner_size(MIN_GAME_ZOOM);
+        assert_eq!(
+            (min_width, min_height),
+            (600.0, 374.0 + MACOS_TITLEBAR_HEIGHT)
+        );
+        let script = build_game_init_script(&BrowserIdentity::fallback());
+        assert!(script.contains(r#"<option value="0.5">50%</option>"#));
+        assert!(!script.contains(r#"<option value="0.4"#));
+    }
 
     #[test]
     fn browser_identity_parses_a_supplied_webview_version() {
@@ -697,7 +743,8 @@ mod tests {
         assert!(page.contains("window.showFleetStatus"));
         assert!(page.contains("Cond"));
         assert!(page.contains("母港更新待ち"));
-        assert!(module.contains(".focusable(!matches!(window_label, \"nozaki-timer\" | \"fleet-status\"))"));
+        assert!(module
+            .contains(".focusable(!matches!(window_label, \"nozaki-timer\" | \"fleet-status\"))"));
         let timer = include_str!("../nozaki_timer.rs");
         assert!(timer.contains("SW_SHOWNOACTIVATE"));
     }
@@ -752,5 +799,7 @@ pub(crate) fn capture_selector_image(
     {
         return Err("Invalid game image geometry".into());
     }
-    Ok(image.resize_exact(1200, 720, image::imageops::FilterType::Triangle).to_rgba8())
+    Ok(image
+        .resize_exact(1200, 720, image::imageops::FilterType::Triangle)
+        .to_rgba8())
 }

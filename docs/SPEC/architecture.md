@@ -476,7 +476,7 @@ App.tsx (useState)
 ```
 
 - **プロキシ設定**: Tauri の `proxy_url` でWebView2にプロキシ設定
-- **Cookie永続化**: `data_directory` によるファイルベースの WebView2 プロファイル + Cookie JS復元
+- **Cookie永続化**: `data_directory` によるファイルベースの WebView2 プロファイル + セッション Cookie の CDP 復元 (platform.md 5節)
 - **CA証明書**: PowerShell `Start-Process -Verb RunAs` で UAC 昇格後 `certutil -addstore Root` 実行
 - **ミュート**: `webview2-com` 経由で `ICoreWebView2_8::SetIsMuted` COM API 呼出
 
@@ -583,7 +583,7 @@ npm run tauri build
 - **CA 証明書**: ユーザー操作による明示的なインストール (macOS: パスワードダイアログ, Windows: UAC 昇格)
 - **CSP**: `null` 設定 (ゲーム互換性のため無効化)
 - **OAuth トークン**: ローカルファイルに永続化、アプリスコープ `drive.file` (自アプリ作成ファイルのみ)
-- **Cookie**: 終了時に自動保存、起動時に JS 経由で復元
+- **Cookie**: 画面遷移時と終了時に自動保存、起動時に復元 (Windows は CDP、macOS はネイティブ API)
 
 
 ## 11. ロギング戦略
