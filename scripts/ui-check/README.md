@@ -24,6 +24,13 @@ sh scripts/ui-check/start.sh          # 初回はビルドに数分
 node scripts/ui-check/checks/views.mjs
 ```
 
+配布版と同じ、固めた画面で検査するときは、`start.sh` の代わりに次のとおり起動する。
+
+```sh
+npm run tauri build -- --debug --no-bundle --config '{"identifier":"com.eo.kancolle-browser.uitest"}'
+sh scripts/ui-check/start.sh --built
+```
+
 | 検査 | 内容 |
 |---|---|
 | `checks/views.mjs` | 画面の開閉、点灯、隠れた窓・最小化した窓 |

@@ -41,7 +41,7 @@ u.check('大破中は大破だけを出し、艦名が長くても「大破」�
 await host.send('Fetch.disable');
 
 // --- overlay switches, both ways
-const pages = (await u.targets()).filter(({ url }) => url === 'http://localhost:1420/');
+const pages = (await u.targets()).filter(({ url }) => /^http:\/\/(localhost:1420|tauri\.localhost)\/$/.test(url));
 const views = await Promise.all(pages.map((target) => u.attach(({ ws }) => ws === target.ws)));
 const isManagement = await Promise.all(views.map((page) => page.evaluate(`!!document.querySelector('.tab-bar')`)));
 const management = views[isManagement.indexOf(true)];
