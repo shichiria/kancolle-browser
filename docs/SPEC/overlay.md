@@ -1,384 +1,238 @@
-<!-- AUTO-GENERATED from source code -->
+# オーバーレイ（ゲーム画面への重ね表示）
 
-# オーバーレイ設計書
+最終照合: 2026-12-28 / v0.6.0
 
-## 概要
+ゲーム画面に重ねる表示は 9 種類あり、実装の置き場所は 3 通りある。
 
-ゲームウィンドウ上に重ねて表示する情報表示レイヤー。マルチWebViewアーキテクチャにより、ゲーム操作を妨げずに情報を提示する。
+- クリック透過の別ウィンドウ 5 枚（ミニマップ・陣形ヒント・戦闘情報・タイマー・認識バッジ）。Windows では `game` がオーナー。
+- `game` ウィンドウ内の子 WebView `game-overlay`（大破進撃警告）。確認するまでクリックを受け取る。
+- DMM トップフレームの DOM 要素（基地航空隊の補給警告）。
 
----
+遠征・演習の知らせはゲームには重ねずコントロールバーに出す。大破の予告はバーと戦闘情報の窓の両方に出す（[windows.md](windows.md) 6 節）。置き場所を決めた根拠は [usability.md](usability.md)。
 
-## オーバーレイ機能一覧
-
-| 機能 | ウィンドウ | WebView | HTML | トリガー |
-|------|-----------|---------|------|----------|
-| ミニマップ | `game` (子WebView) | `game-overlay` | `overlay.html` | 出撃中 (`api_req_map/start`, `/next`) |
-| 陣形ヒント | `formation-hint` (別ウィンドウ) | `formation-hint-content` | `formation-hint.html` | セル到達時に過去の陣形を記憶から表示 |
-| 大破警告 | `game` (子WebView) | `game-overlay` | `overlay.html` | `/api_req_map/next` で大破進撃検知 |
-| 遠征通知 | `expedition-notify` (別ウィンドウ) | `expedition-notify-content` | `expedition-notify.html` | 帰還1分前 (フロントエンドTimer) |
-| 戦闘情報 | `battle-info` (別ウィンドウ, 520x140, click-through) | `battle-info-content` | `battle-info.html` | 昼戦/夜戦開始APIで交戦形態・制空状態・基地航空隊制空波を表示 |
-
-### ウィンドウ構成
-
-```
-game (メインウィンドウ)
-  +-- game-content (WebView: ゲーム本体, proxy経由)
-  +-- game-overlay (WebView: 透明オーバーレイ, overlay.html)
-        ミニマップ / 大破警告を表示
-        通常時は 1x1px に縮小してクリック透過
-
-formation-hint (別ウィンドウ, always-on-top)
-  +-- formation-hint-content (WebView: formation-hint.html)
-        装飾なし, 透明, マウスイベント無視 (set_ignore_cursor_events)
-        シアン色の枠線でゲーム内ボタン位置をハイライト
-
-expedition-notify (別ウィンドウ, always-on-top)
-  +-- expedition-notify-content (WebView: expedition-notify.html)
-        装飾なし, 透明, マウスイベント無視
-        ゲームウィンドウ右上に追従
-```
+ウィンドウの生成と属性は [windows.md](windows.md) 1 節。認識ロジック（艦娘選択・装備ボーナス）は [ship-selector-cond.md](ship-selector-cond.md)・[equipment-bonus-stars.md](equipment-bonus-stars.md)。
 
 ---
 
-## overlay.rs の実装詳細
+## 1. 一覧
 
-**ファイル**: `src-tauri/src/overlay.rs`
+### 1.1 置き場所と表示条件
 
-### AppState フィールド (lib.rs で定義)
+| # | 表示 | ウィンドウ / WebView | HTML | 表示条件 | 非表示条件 |
+|---|---|---|---|---|---|
+| 1 | ミニマップ | `minimap` / `minimap-content` | `minimap.html` | 出撃中の `api_req_map/start`・`/next`・戦闘結果（`battleresult`）の処理後（`api::minimap::update_minimap_overlay`）。設定 ON のとき。出撃中に ON へ切り替えたときも即表示。位置の調整中は出撃していなくても枠を表示 | `api_port/port`（出撃中だった場合）、設定 OFF、調整の終了（出撃中でないとき） |
+| 2 | 大破進撃警告 | `game` / `game-overlay` | `overlay.html` | `api_req_map/next` 受信時に、ダメコンなしの大破艦が出撃艦隊にいる（判定は [../KNOWLEDGE/overlay.md](../KNOWLEDGE/overlay.md)）。設定 ON のとき | 「確認」ボタン（`dismiss_overlay`）のみ |
+| 3 | 陣形ヒント | `formation-hint` / `formation-hint-content` | `formation-hint.html` | `api_req_map/start`・`/next` で到達したセルに記憶済みの陣形がある。設定 ON のとき。`/next` で大破警告を出した回は出さない | 昼戦系 API の受信、次のマスへの `/next`、`api_port/port`（出撃中だった場合）、設定 OFF（いずれも `hide_formation_hint`） |
+| 4 | 戦闘情報 | `battle-info` / `battle-info-content` | `battle-info.html` | 昼戦系 API（`api/battle.rs` の `// Day battles` の arm）と夜戦開始 API（`sp_midnight`・`ec_night_to_day`）で `api_formation` が 3 要素以上。設定 ON のとき。大破の予告（4 節）は、この設定が OFF でも大破警告が ON なら同じ窓に出す | `api_req_map/next`（次のマスへ進んだとき）、`api_port/port`（出撃中だった場合）、設定 OFF |
+| 7 | 基地航空隊の補給警告 | `game` / `game-content`（DMM トップフレームの `#kc-airbase-supply-warning`） | `game_init.js` | 画面が `SortieSelectEvent` で、`area_id >= 20` の基地に「装備あり（`slotid > 0`）かつ `state == 2` または `count < max_count`」の中隊がある。500ms 周期で `get_current_screen` と `get_air_bases` を呼ぶ | 上の条件が外れる、コマンドが失敗 |
+| 8 | 泊地修理・給糧タイマー | `nozaki-timer` / `nozaki-timer-content` | `nozaki-timer.html` | 編成画面 (`Screen::FleetComposition`) で、表示中の艦隊にタイマー対象がある。設定 ON のとき | 画面・艦隊が外れる、設定 OFF、改装系の画面 |
+| 9 | COND（編成カード） | `fleet-status` / `fleet-status-content` | `nozaki-timer.html` | 編成画面で艦隊 1〜4 が特定できる。設定 ON のとき | 画面が外れる、設定 OFF、入力（クリック・ホイール）直後、認識に基づく表示は 800ms 更新が無いと消える |
+| 10 | COND（艦娘選択一覧） | 同上 | 同上 | 艦娘選択画面 (`Screen::ShipSelection`) で一覧の認識が確定している。設定 ON（#9 と同じ設定）のとき | 同上 |
+| 11 | 装備ボーナス ★ | 同上 | 同上 | 改装系の画面（`equipment_bonus::may_observe`: `Remodel` / `RemodelEquipmentSelect` / `RemodelEquipmentFilter` / `RemodelEquipmentConfirm`）で ★ の認識結果がある。設定 ON のとき | 同上 |
 
-| フィールド | 型 | デフォルト | 永続化先 |
-|------------|-----|-----------|----------|
-| `formation_hint_enabled` | `AtomicBool` | `true` | `local/formation_hint_enabled` |
-| `taiha_alert_enabled` | `AtomicBool` | `true` | `local/taiha_alert_enabled` |
-| `minimap_enabled` | `AtomicBool` | `true` | `local/minimap_enabled` |
-| `expedition_notify_visible` | `AtomicBool` | `false` | - (実行時のみ) |
-| `formation_hint_rect` | `Mutex<FormationHintRect>` | default | - (実行時のみ) |
-| `minimap_position` | `Mutex<Option<(f64, f64)>>` | `None` | `local/minimap_position.json` |
-| `minimap_size` | `Mutex<(f64, f64)>` | `(310, 210)` | `local/minimap_size.json` |
-| `game_zoom` | `Mutex<f64>` | `1.0` | - |
+補足:
 
-### Tauri コマンド
+- 番号 5・6 は欠番（遠征通知・演習通知。v0.6.0 でコントロールバーへ移した）。
+- 演習の締切をバーに出すのは JST 02:45〜02:59 と 14:45〜14:59 で、その回（更新時刻の 12 時間前から現在まで）に演習結果を受信していないとき（`practice_alert::minutes_remaining`）。
+- #7 の `SortieSelectEvent` を設定するのは `mouse_hook.rs`（Windows のみ）。macOS では表示されない。
+- #8〜#11 は `nozaki_timer::refresh_overlay` が一括で決める。改装系の画面では ★ だけを出し、★ が無ければ 2 枚とも隠す。
+- #10・#11 の認識は Windows のみ（`platform::install_input_tracking`）。
+- 演習の戦闘 API（`api_req_practice/battle`・`midnight_battle`）は記録のみで、戦闘情報は出ない（`api/parse.rs`）。
 
-| コマンド | 引数 | 戻り値 | 説明 |
-|----------|------|--------|------|
-| `set_formation_hint_enabled` | `enabled: bool` | `Result<(), String>` | 陣形ヒントの有効/無効切替。無効時は即座に非表示化 |
-| `get_formation_hint_enabled` | - | `bool` | 現在の陣形ヒント有効状態を取得 |
-| `set_taiha_alert_enabled` | `enabled: bool` | `Result<(), String>` | 大破警告の有効/無効切替 |
-| `get_taiha_alert_enabled` | - | `bool` | 現在の大破警告有効状態を取得 |
-| `set_overlay_visible` | `visible: bool` | `Result<(), String>` | オーバーレイ表示/非表示。非表示時は1x1pxに縮小 |
-| `dismiss_overlay` | - | `Result<(), String>` | 大破警告を閉じる。ミニマップ有効なら復帰、なければ非表示 |
-| `toggle_minimap` | - | `Result<bool, String>` | ミニマップのON/OFF切替。有効化時に出撃中なら即座にデータ送信 |
-| `get_minimap_enabled` | - | `bool` | 現在のミニマップ有効状態を取得 |
-| `move_minimap` | `dx: f64, dy: f64` | `Result<(), String>` | ミニマップをドラッグ移動。位置をディスクに永続化 |
-| `resize_minimap` | `w: f64` | `Result<(), String>` | ミニマップのリサイズ。アスペクト比5:3で高さ自動計算 |
-| `show_expedition_notification` | `notifications: Vec<ExpeditionNotifyItem>` | `Result<(), String>` | 遠征通知ウィンドウを表示 |
-| `hide_expedition_notification` | - | `Result<(), String>` | 遠征通知ウィンドウを非表示 |
-| `set_battle_info_enabled` | `enabled: bool` | `Result<(), String>` | 戦闘情報オーバーレイの有効/無効切替 (AppState.battle_info_enabled、無効時は即非表示・有効時は last_battle_info を再表示) |
-| `get_battle_info_enabled` | - | `bool` | 現在の戦闘情報有効状態を取得 |
+### 1.2 位置とサイズ
 
-### ミニマップ定数
+記号: `z` = ゲームのズーム（`AppState.overlay.game_zoom`）、`s` = DPI 倍率、`W`・`H` = `game` の内側サイズ（論理 px）、`T` = `MACOS_TITLEBAR_HEIGHT`（macOS 28 / Windows 0）。「キャンバス座標」は 1200x720 のゲーム画面上の座標。
 
-```rust
-const MINIMAP_DEFAULT_W: f64 = 310.0;
-const MINIMAP_DEFAULT_H: f64 = 210.0;
-const MINIMAP_MIN_W: f64 = 200.0;
-const MINIMAP_MAX_W: f64 = 600.0;
-const MINIMAP_MARGIN: f64 = 6.0;
-const MINIMAP_ASPECT: f64 = 0.68;  // h/w 比率
-```
+| # | 表示 | 位置 | サイズ | ズームへの追従 |
+|---|---|---|---|---|
+| 1 | ミニマップ | キャンバス座標。初期値 `(815, 558)`。初期値のままなら、戦闘の開始から戦闘結果の受信までは `(610, 558)` へ寄せる（`MinimapLayout::on_screen`。敵艦隊の HP を避ける）。利用者が動かした位置は変えない。全体がゲーム画面に収まる範囲に制限（`MinimapLayout::clamped`） | 初期 260x156。幅 160〜600、高さは幅の 0.6 倍（`x`・`y`・`width` ともキャンバス座標） | 追従する |
+| 2 | 大破進撃警告 | `game-overlay` を `(0, 0)` に置く | `game` の内側サイズ全体（コントロールバーの上も覆う）。ダイアログは中央、最大幅 400px | 表示中に `game` の大きさが変わると全面に合わせ直す（`fit_taiha_dialog`） |
+| 3 | 陣形ヒント | キャンバス座標。2 節の矩形。macOS はさらに `(+6s, +2s)` | 2 節の矩形 | 追従する。表示中に倍率を変えても合わせ直す |
+| 4 | 戦闘情報 | キャンバス座標 `(450, 6)` | ウィンドウ 520x140（論理 px）。パネルは内容に応じた幅で左上に寄る | 位置のみ追従。サイズは固定 |
+| 7 | 補給警告 | ページ内 `position: fixed; left: 278px; top: 28px + 480px`。キャンバス座標 `(278, 480)` | 内容に応じる（17px の文字、余白 7px 13px）。実寸は未計測 | ページと一緒に拡縮する |
+| 8 | タイマー | ウィンドウは #9 と同じ。その中の `.timer-list` がキャンバス座標 `(400, 103)` | 220x44。カード 1 枚 108x44、最大 2 枚（給糧 `supply`・修理 `repair`） | 追従する（WebView のズームを `z` にする） |
+| 9 | COND（編成） | ウィンドウ: 物理 px `inner_position + (0, round(28 * z * s))`、macOS は `(+6s, +30s)`。バッジ: キャンバス座標 `(604 + 513c, 218 + 168r)`（列 c = 0,1、段 r = 0〜2） | ウィンドウ `1200zs x 720zs`。バッジ 58x24 | 追従する |
+| 10 | COND（選択一覧） | キャンバス座標 `(538, 234 + 43r)`（行 r = 0〜9） | 20x18 | 追従する |
+| 11 | ★ | キャンバス座標 `(523, 206 + 45r)`（行 r = 0〜9） | 22x22 | 追従する |
 
-### show_minimap_overlay ロジック
+キャンバス座標から物理 px への変換は `overlay::GameCanvas`（`position`・`size`）: `x = inner_position.x + x * z * s`、`y = inner_position.y + ((28 + y) * z + T) * s`。#1 は `minimap_window::reposition`、#3 は `overlay::reposition_formation_hint`、#4 は `overlay::reposition_battle_info`、#8〜#11 は `nozaki_timer::position_overlay`。`game` の移動・サイズ変更時の再配置は [windows.md](windows.md) 4.3 節。
 
-1. `game-overlay` WebView と `game` ウィンドウを取得
-2. ゲームウィンドウの物理サイズから論理サイズを計算 (`scale_factor` 適用)
-3. 保存済み位置があれば使用、なければ右下デフォルト位置を使用
-4. コントロールバー高さ (`CONTROL_BAR_HEIGHT * zoom`) を考慮してY座標下限を設定
-5. オーバーレイの位置とサイズを設定
+100%・Windows・DPI 100% のとき、キャンバス座標での占有範囲は次のとおり（式からの計算値）。
 
-### ウィンドウ追従ロジック
+| 表示 | x | y |
+|---|---|---|
+| ミニマップ（初期位置・初期サイズ） | 815〜1075 | 558〜714 |
+| 同（戦闘中） | 610〜870 | 558〜714 |
+| 戦闘情報（ウィンドウ枠） | 450〜970 | 6〜146 |
+| 戦闘情報（実際のパネル。交戦と本戦制空の 2 項目） | 450〜613 | 6〜52 |
+| タイマー | 400〜620 | 103〜147 |
+| 補給警告（左上） | 278〜 | 480〜 |
 
-`game_window/mod.rs` の `on_window_event` で以下のイベントをハンドル:
+### 1.3 操作・切り替え・保存
 
-- **Resized**: `game-content` WebView リサイズ + 陣形ヒント再配置 + ミニマップ再配置 + 遠征通知再配置 + 戦闘情報再配置 (`reposition_battle_info`)
-- **Moved**: 陣形ヒント再配置 + 遠征通知再配置 + 戦闘情報再配置
+| # | 表示 | クリック | 利用者が動かせるか | ON/OFF のコマンド | ON/OFF の場所 | 保存先（`local/` 配下） |
+|---|---|---|---|---|---|---|
+| 1 | ミニマップ | 通す。位置の調整中だけ受け取る | バーの「重ね表示」→「ミニマップを動かす」を押すと、ドラッグで移動（`move_minimap`）、右下の角で大きさを変更（`resize_minimap`）。「元の位置へ」で戻す（`reset_minimap_layout`） | `set_minimap_enabled` / `get_minimap_enabled` | バーの「ミニマップ」、重ね表示タブ | `minimap_enabled`、`minimap_layout.json`（旧 `minimap_position.json`・`minimap_size.json` は 1 度だけ読んで引き継ぐ） |
+| 2 | 大破進撃警告 | 受け取る（確認を押すまでウィンドウ全面を塞ぐ） | 不可 | `set_taiha_alert_enabled` / `get_taiha_alert_enabled` | バーの「重ね表示」、重ね表示タブ | `taiha_alert_enabled` |
+| 3 | 陣形ヒント | 通す | 不可 | `set_formation_hint_enabled` / `get_formation_hint_enabled` | 同上（表記は「陣形候補」） | `formation_hint_enabled` |
+| 4 | 戦闘情報 | 通す | 不可 | `set_battle_info_enabled` / `get_battle_info_enabled` | 同上 | `battle_info_enabled` |
+| 7 | 補給警告 | 通す（`pointer-events: none`） | 不可 | なし | なし | なし |
+| 8 | タイマー | 通す | 不可 | `set_support_timer_enabled` / `get_support_timer_enabled` | 同上（表記は「修理タイマー」） | `support_timer_enabled`、`support_timers.json`（旧 `nozaki_supply_timer.json` から移行） |
+| 9・10 | COND | 通す | 不可 | `set_fleet_cond_enabled` / `get_fleet_cond_enabled`（編成と選択一覧で共通） | 同上（表記は「Cond」） | `fleet_cond_enabled` |
+| 11 | ★ | 通す | 不可 | `set_equipment_bonus_enabled` / `get_equipment_bonus_enabled` | 同上 | `equipment_bonus_enabled` |
 
-```
-reposition_formation_hint(app)  // FormationHintRect の dx/dy を使って画面座標を再計算
-reposition_expedition_notification(app)  // ゲームウィンドウ右上に追従
-show_minimap_overlay(app)  // ミニマップ有効時のみ
-```
+- 設定はすべて初期値 ON。フラグのファイルは中身が `1` / `0`（`settings::persist_flag`）。起動時に `lib.rs` の setup が `AppState.prefs` へ読み込む。
+- 重ね表示タブ（`src/components/overlay-settings/OverlaySettingsTab.tsx`）の並び: 装備★ / ミニマップ / 陣形候補 / 戦闘情報 / Cond / 修理タイマー / 大破警告。バーと同じ名前を使う。
+- バーとタブのどちらで変えても、`control_bar::notify_overlay_settings` がイベント `overlay-settings-changed` を出し、もう一方に反映する。
+- 最後の演習時刻は `last_exercise_at_ms.json` に保存する。
 
----
+### 1.4 コマンド
 
-## api/formation.rs のロジック
+| コマンド | 内容 |
+|---|---|
+| `dismiss_overlay` | 大破進撃警告を閉じ、`game-overlay` を 1x1 に戻す |
+| `set_minimap_enabled { enabled }` / `get_minimap_enabled` | ON 時は出撃中なら `send_minimap_data`。OFF 時は `minimap_window::clear` |
+| `set_minimap_adjusting { adjusting }` | 真の間だけクリックを受け取り、出撃していなくても枠を見せる。偽で透過に戻す |
+| `move_minimap { dx, dy }` | 画面上の移動量（論理 px）を足し、範囲内に収める |
+| `resize_minimap { w }` | 画面上の幅（論理 px）から大きさを決める |
+| `save_minimap_layout` | ドラッグを離したときに位置と大きさを保存する |
+| `reset_minimap_layout` | 初期位置・初期サイズに戻して保存 |
+| `set_*_enabled` / `get_*_enabled` | 1.3 の各設定。戦闘情報は ON に戻したとき `AppState.overlay.last_battle_info` を再表示する。★ は `equipment_bonus::invalidate` も呼ぶ |
 
-**ファイル**: `src-tauri/src/api/formation.rs`
-
-### 陣形名マッピング
-
-```rust
-fn formation_name(id: i32) -> &'static str
-```
-
-| ID | 名前 | 種別 |
-|----|------|------|
-| 1 | 単縦陣 | 通常 |
-| 2 | 複縦陣 | 通常 |
-| 3 | 輪形陣 | 通常 |
-| 4 | 梯形陣 | 通常 |
-| 5 | 単横陣 | 通常 |
-| 6 | 警戒陣 | 通常 |
-| 11 | 第一警戒航行序列(対潜警戒) | 連合 |
-| 12 | 第二警戒航行序列(前方警戒) | 連合 |
-| 13 | 第三警戒航行序列(輪形陣) | 連合 |
-| 14 | 第四警戒航行序列(戦闘隊形) | 連合 |
-
-### 陣形ボタン座標 (1200x720 キャンバス座標)
-
-```rust
-fn get_formation_button_rect(formation: i32, _ship_count: usize)
-    -> Option<(f64, f64, f64, f64)>  // (x, y, w, h)
-```
-
-ボタンサイズ: 154x48 px (sally_jin アトラスのラベルスプライト)
-
-**通常陣形 (3列 x 2行):**
-
-| 陣形 | 中心 (cx, cy) | グリッド位置 |
-|------|--------------|-------------|
-| 単縦陣 | (663, 278) | 1列1行 |
-| 複縦陣 | (858, 278) | 2列1行 |
-| 輪形陣 | (1056, 278) | 3列1行 |
-| 梯形陣 | (766, 517) | 1列2行 |
-| 単横陣 | (960, 517) | 2列2行 |
-| 警戒陣 | (1048, 517) | 3列2行 |
-
-**連合艦隊陣形 (2列 x 2行):**
-
-| 陣形 | 中心 (cx, cy) |
-|------|--------------|
-| 第一警戒 | (743, 263) |
-| 第二警戒 | (993, 263) |
-| 第三警戒 | (743, 468) |
-| 第四警戒 | (993, 468) |
-
-### show_formation_hint ロジック
-
-1. `formation_hint_enabled` が `false` なら即リターン
-2. ゲームウィンドウの `inner_position` とスケールファクターを取得
-3. ボタン座標に `zoom * scale` を乗じて物理ピクセルオフセットを計算
-4. コントロールバー高さ (28px) をY座標に加算
-5. macOS では追加の座標オフセットを適用 (`dx += 6*scale, dy += 30*scale`)
-6. `FormationHintRect` にオフセットを保存 (ウィンドウ移動時の再配置用)
-7. `formation-hint` ウィンドウのサイズ・位置を設定して表示
-
-### 陣形記憶の仕組み (battle.rs)
-
-- **記録**: 戦闘開始API (`/api_req_sortie/battle` 等) で自軍陣形を `formation_memory` に保存
-  - キー: `"{map_area}-{map_no}-{cell_no}"` (例: `"1-1-3"`)
-  - 値: 陣形ID
-  - 永続化: `formation_memory.json` にJSON保存 + GDrive同期
-- **表示**: セル到達API (`/api_req_map/start`, `/next`) で記憶済み陣形をルックアップ
-  - 大破警告表示中はスキップ
-- **非表示**: 戦闘開始時に `hide_formation_hint` を呼び出し
+`AppState.overlay`（`lib.rs` の `OverlayState`）が実行時の状態を持つ: `game_zoom`、`minimap_layout`、`minimap_adjusting`、`minimap_in_battle`、`formation_hint_rect`、`last_battle_info`、`taiha_dialog_visible`、`taiha_ships`、`last_exercise_at_ms`、`support_timer_visible`、`support_timers`、`fleet_conds`、`ship_selection`、`selector`。
 
 ---
 
-## api/minimap.rs のロジック
+## 2. 陣形ヒントの枠（`api/formation.rs`）
 
-**ファイル**: `src-tauri/src/api/minimap.rs`
+`get_formation_button_rect(formation, ship_count, alert_formation_available)` が、陣形ボタンのラベルの矩形（左上と大きさ）をキャンバス座標で返す。値は元クライアントの配置（単艦隊は `FormationBoxContainer` の箱の位置 + ラベルの (15, 161)、連合艦隊は `FormationBoxContainerCombined` の箱の位置 + (17, 143)）から取り、2026-12-13〜14 の実画面で金色の枠の内側の端と照合した（単体テスト `highlight_surrounds_the_buttons_on_recorded_screens`）。
 
-### update_minimap_overlay
+通常艦隊（154x48）。上段 y = 253、下段 y = 491:
 
-出撃中のノード情報が更新されるたびに呼び出される。
+| 陣形 | x（警戒陣が無い時期） | x（警戒陣が選べる時期） |
+|---|---|---|
+| 単縦陣 (1) | 596 | 5 隻以上 596、4 隻以下 695 |
+| 複縦陣 (2) | 791 | 5 隻以上 791、4 隻以下 891 |
+| 輪形陣 (3) | 989（5 隻以上のみ） | 989（5 隻以上のみ） |
+| 梯形陣 (4) | 698 | 596 |
+| 単横陣 (5) | 894 | 791 |
+| 警戒陣 (6) | — | 989 |
 
-1. `minimap_enabled` を確認、無効なら即リターン
-2. `send_minimap_data` を呼び出し
+4 隻でも、警戒陣が無い時期は 6 隻と同じ位置に出る（2026-12-13 の 1-1〜1-3 の実画面）。
 
-### send_minimap_data
+連合艦隊（214x45）: 第一 (11) = (641, 239)、第二 (12) = (888, 239)、第三 (13) = (641, 445)、第四 (14) = (888, 445)。連合艦隊と警戒陣の配置は元クライアントの値で、実画面の記録は無い。
 
-1. `game-overlay` WebView を取得
-2. `SortieRecord` から各ノードの情報を JSON 化:
-   - `cell_no`: セル番号
-   - `event_kind`: イベント種別 (戦闘/資源/ボス等)
-   - `event_id`: イベントID
-   - `has_battle`: 戦闘有無
-3. `map_display` (例: `"1-1"`) をシリアライズ
-4. `show_minimap_overlay` でオーバーレイサイズ・位置を設定
-5. `window.updateMinimap(mapDisplay, nodes)` を eval で呼び出し
+- 「警戒陣が選べる」は `alert_formation_available`: `mapinfo_gauges` に ID 100 以上のマップ（イベント海域）があること。
+- 煙幕を記憶しているセルでは、煙幕ボタンの矩形（`get_smoke_button_rect`）との外接矩形にウィンドウを広げ、`window.setFormationHint(陣形の相対矩形, 煙幕の相対矩形)` で枠を 2 つ描く。煙幕ボタンは 52x52 で、連合艦隊が `(565, 446)`、通常艦隊が警戒陣の選べる時期 `(522, 497)`・それ以外 `(623, 497)`（元クライアントの `SmokeButton`）。
+- 枠はシアン（`#00e5ff`）2px の線。
+- 表示中の矩形は `AppState.overlay.formation_hint_rect` にキャンバス座標で持ち、`overlay::reposition_formation_hint` が `game` の移動・倍率の変更に合わせて置き直す。
+- 枠は記憶のあるマスに着いた時点で出る。羅針盤の間も見えるのは、陣形選択の画面が開いたことを知らせる API が無いため。
 
-### overlay.html 側のミニマップ描画
+陣形の記憶（キー・保存先）は [../KNOWLEDGE/overlay.md](../KNOWLEDGE/overlay.md)。
 
-1. `get_map_layout` で配置とスプライト表を取得（未キャッシュなら再取得。下の「マップ描画」参照）
-2. スプライト表を入れ子の SVG で切り出して背景・線を描画（マップごとに1回）
-3. SVG でノード円+ラベルを描画
-   - 色: `CELL_COLORS` (戦闘=赤、ボス=濃赤、資源=黄、等)
-   - 現在ノード: 黄色パルスアニメーション
-   - 未訪問ルート: `grayscale(100%) opacity(40%)`
-4. 下部に現在ノードラベルを表示
+## 3. 重ね表示タブ
 
-### ドラッグ・リサイズ
+管理ウィンドウのタブ（`src/App.tsx`、`activeTab === "overlay"`）。7 項目のスイッチが並び、各行に説明文と「表示 / 非表示 / 保存中」の状態が出る。読み込み時と `overlay-settings-changed` の受信時に 7 つの `get_*` コマンドを呼び、変更時に `set_*` を呼ぶ。失敗時は元の値に戻してエラー文を表示する。保存中は全スイッチが無効になる。
 
-- **ドラッグ**: タイトルバー (`minimap-drag`) の `mousedown` → `mousemove` で `move_minimap` コマンドを呼出
-- **リサイズ**: 右下ハンドル (`minimap-resize-handle`) → `resize_minimap` コマンドを呼出
+補給警告はこのタブにもバーにも無く、切り替える手段が無い。
 
----
+## 4. ミニマップと大破進撃警告
 
-## 大破警告の実装 (battle.rs + overlay.html)
+ミニマップ（`minimap.html`、`minimap_window.rs`）:
 
-### トリガー条件
+- Rust からは `window.updateMinimap(mapDisplay, nodes)`・`window.hideMinimap()`・`window.setMinimapAdjusting(on)` を `eval` で呼ぶ。`nodes` の要素は `cell_no`・`event_kind`・`event_id`・`has_battle`。
+- パネル全体が 5:3 の地図。左上に「7-1 **D**」の形で海域と現在セルを重ねる（ボスは「ボス」付き）。
+- セルの円は `event_kind` で色分けする（`CELL_COLORS`: 0 出発=緑、2 資源=黄、3 渦潮=紫、4 戦闘=赤、5 ボス=濃赤、6 何もなし=灰、7 航空戦=水色、8 空襲=橙、9 揚陸=茶、10 泊地=青緑。名称はコード内コメントの訳）。円の半径は画面上で 7px 以上になるようにする（`NODE_RADIUS_PX`）。現在セルは黄色い輪が脈動する。
+- セル名は `public/edges.json` の `World {map}` から引く。無ければセル番号。
+- 位置の調整中は黄色の破線の枠と「ドラッグで移動・右下で大きさ」を出す。
 
-`/api_req_map/next` (次のセルへ進撃) を傍受した時:
+大破の予告（`battle_info::refresh_taiha_notice`、`battle-info.html` の `#taiha`）:
 
-1. `taiha_alert_enabled` を確認
-2. 出撃中の艦隊の各艦のHPを確認
-3. `hp / maxhp <= 0.25` かつ `hp > 0` (大破状態) の艦を検出
-4. ダメコン (応急修理女神/要員, `icon_type == 14`) を装備していれば除外
-5. 大破艦が1隻以上いればオーバーレイを全画面展開して `showTaihaWarning(ships)` を eval
+- 戦闘結果を受け取った時点（進撃・撤退を選ぶ前）に「⚠ 大破 艦名」を戦闘情報の横に 20px の赤い札で出し、バーの知らせにも出す。判定は [../KNOWLEDGE/overlay.md](../KNOWLEDGE/overlay.md)。
+- 次のマスへ進むと戦闘情報と一緒に隠れる。バーの知らせは残る。母港で両方消える。
 
-### overlay.html 側の表示
+大破進撃警告（`overlay.html`）:
 
-- 半透明黒背景 + 赤フラッシュアニメーション (0.5秒 x 3回)
-- ダイアログ: 警告アイコン + 「大破進撃警告」タイトル + 大破艦名リスト + 確認ボタン
-- 確認ボタン押下で `dismiss_overlay` コマンドを呼出 → ミニマップ復帰 or 非表示
+- Rust から `window.showTaihaWarning(ships)` を `eval` で呼ぶ。半透明の黒地に赤の点滅（0.5 秒を 3 回）、「大破進撃警告」、艦名、「確認」ボタン。
 
----
+## 5. マップ描画（ミニマップ・出撃詳細で共通）
 
-## 戦闘情報オーバーレイの実装
-
-- **ウィンドウ**: `battle-info` (520x140, decorations なし, transparent, always-on-top, click-through)。`open_game_window` で生成・`close_game_window` で破棄 (`game_window/mod.rs`)
-- **データ構築**: `api/battle_info.rs` — `engagement_name` / `engagement_color` (交戦形態: 同航/反航/T字有利/T字不利)、`air_superiority_label` (制空: 0=均衡/1=確保/2=優勢/3=劣勢/4=喪失)、`extract_lbas_waves` (基地航空隊の波ごとの制空状態)
-- **トリガー**: 昼戦系 API (`api_req_sortie/battle` 等) と夜戦開始 API (`sp_midnight` / `ec_night_to_day`) の処理内で `BattleInfoData` を構築し `show_battle_info_overlay` (`overlay.rs`)。母港帰投 (`api_port/port`) で `hide_battle_info_overlay`
-- **状態**: `AppState.battle_info_enabled` (AtomicBool, `local/battle_info_enabled` に永続化) / `AppState.last_battle_info` (再有効化時の再表示用)
-- **注**: 演習 (`api_req_practice/battle`) は現在未対応 (LogOnly 処理)
-
----
-
-## 遠征通知の実装
-
-### トリガー (フロントエンド: App.tsx)
-
-- 1秒タイマーで `portData.fleets` の遠征帰還時刻をチェック
-- 帰還まで60秒以内の艦隊を検出
-- `show_expedition_notification` コマンドを呼出
-
-### overlay.rs 側
-
-- `expedition-notify` ウィンドウをゲームウィンドウ右上に配置
-- 高さは通知件数に応じて動的計算: `BASE_H (28px) + items * ITEM_H (18px)`
-- 幅: 250px 固定
-- ウィンドウ位置: `game` ウィンドウの `inner_position + inner_size` から逆算
-
-### expedition-notify.html 側
-
-- `showNotifications(items)` で DOM を動的生成
-- フェードインアニメーション (右からスライド, 0.3秒)
-- 各遠征を `[艦隊番号] 遠征名` 形式で表示
-
----
-
-## ゲームウィンドウとの連携 (`game_window/mod.rs`)
-
-**ファイル**: `src-tauri/src/game_window/mod.rs`
-
-### ウィンドウ構成定数
-
-```rust
-const GAME_WIDTH: f64 = 1200.0;   // KanColle ネイティブ解像度
-const GAME_HEIGHT: f64 = 720.0;
-const CONTROL_BAR_HEIGHT: f64 = 28.0;  // 注入されたコントロールバー
-const MACOS_TITLEBAR_HEIGHT: f64 = 28.0;  // macOS のみ (Windows: 0.0)
-```
-
-### open_game_window の処理フロー
-
-1. 既存ウィンドウがあればフォーカス
-2. プロキシポートを `AppState` から取得
-3. `game` ウィンドウを作成 (最小サイズ: 50% スケール)
-4. `game-content` WebView を追加 (プロキシ経由, about:blank → DMM ナビゲーション)
-5. **`game-overlay` WebView を追加** (透明、1x1px 非表示)
-6. **`formation-hint` ウィンドウ+WebView を作成** (装飾なし、透明、always-on-top、カーソル無視)
-7. **`expedition-notify` ウィンドウ+WebView を作成** (同上)
-8. `on_window_event` でリサイズ/移動イベントをフック
-
-### close_game_window の処理フロー
-
-1. `formation-hint` ウィンドウを閉じる
-2. `expedition-notify` ウィンドウを閉じる
-3. Cookie 保存
-4. `game` ウィンドウを閉じる
-
-### set_game_zoom のオーバーレイ連動
-
-- ズーム変更時に `game-content` WebView のzoomを設定
-- ウィンドウサイズを `game_window_inner_size(zoom)` = `GAME_WIDTH * zoom x ((GAME_HEIGHT + CONTROL_BAR) * zoom + TITLEBAR)` に変更
-  - ページのズームは CSS ピクセル全体に掛かるため、28px のコントロールバーも `zoom` 倍になる。2026-12-15 (v0.5.8) まではバーを 28px 固定で計算しており、100%未満ではゲームの下に余白が残り、100%超ではゲームの下端が切れていた。ゲームを窓の下端基準で探す画像取得 (`capture_game_image`) とクリック座標の正規化 (`mouse_hook::game_content_rect`) も、100%以外では `28 * (1 - zoom)` 論理ピクセルずれていた
-  - 最小サイズも同じ式の 50% (600x374)
-  - 遠征通知・演習通知の縦位置もバーを `zoom` 倍して求める (`overlay::scaled_control_bar_height`)。以前はここだけ 28px 固定だった
-  - 窓を手で縦に広げた場合は下端基準の前提が崩れる (既存の制約)
-  - 100%以外の倍率は式と単体テストで確認した。実アプリで倍率を切り替えた確認は行っていない
-- **オーバーレイは意図的にリサイズしない** (1x1px のまま。リサイズすると入力をブロックする)
-- ミニマップ有効時は `show_minimap_overlay` で再配置
-
-## 認識結果バッジの配置（`public/nozaki-timer.html`、2026-12-15 実測）
-
-座標はゲームキャンバス (1200x720) のピクセル。オフライン版 ([client-ui.md](client-ui.md)) で元クライアントの表示ツリーの `getBounds()` と描画結果の画素を読み、実際のオーバーレイ HTML を同じ座標系に重ねて確認した。オーバーレイ窓はゲーム領域と同じ位置・大きさに置かれ、ズームは WebView のズームで合わせる (`nozaki_timer::position_overlay`)。
-
-| 対象 | 元クライアントの実測 | バッジ |
-|------|----------------------|--------|
-| 編成カードの COND (58x24) | バナー画像 x 424〜664・y 216〜276。右列は +513、下段は +168 ずつ | バナー右上の 2px 内側。左上 `(604 + 513c, 218 + 168r)` |
-| 艦娘選択一覧の COND (20x18) | 行の当たり判定 x 585〜1123・y 221+43r〜264+43r。一覧パネルは x 528〜535 が影、536〜537 が金色の縁、538 から紙面。所属艦隊マークの画素は x 559〜582、行中心 y 243+43r | 紙面の左余白 `(538, 234 + 43r)`。右端 557 でマークの 1px 手前、中心 y 243+43r |
-| 装備選択一覧の ★ (22x22) | アイコン枠 x 543〜597・y 189+45r〜243+45r (中心 y 216+45r)、行の当たり判定 y 195+45r〜240+45r (中心 217.5+45r)。紙面は x 503 から。アイコン画像は 45px を 1.2 倍で描き、絵柄の左端は最も広い種類で枠の左から 3.6px (x 546.6) | `(523, 206 + 45r)`。右端 545 で全種類のアイコンに掛からず、中心 y 217+45r |
-
-変更前の値と問題:
-
-- 艦娘選択の COND は 23x18 を `(529, 232 + 43r)` に置いていた。パネルの影と金色の縁をまたぎ、紙面の外に 9px はみ出していた。行中心より 2px 上でもあった
-- ★は `(530, 207 + 45r)` で右端が 552。絵柄の広いアイコン (種類 10 は x 546.6 から、種類 2 は 549 から) に最大 5px 重なっていた
-- 編成カードの COND は `(607, 218)` で、バナーの右端から 1px はみ出していた
-
-3桁の値 (COND 100) は 20px 幅に収めるため 10px の字で描く (`three-digit`)。`node scripts/offline/verify-cond-overlay.mjs` が上の表の条件 (紙面内、マーク・アイコンに重ならない、行中心) を検査する。
-
-未確認: 実アプリのゲーム画面上での見た目 (本番ゲームの操作は利用者が行う)。確認用ページ `/__offline/selector-preview`・`/__offline/equipment-bonus-preview` は同じ HTML を使う。
-
-## マップ描画（ミニマップ・出撃詳細で共通、2026-12-13 見直し）
-
-**ファイル**: `src-tauri/src/map_layout.rs`（配置の組み立て）、`commands/cache.rs` の `get_map_layout`、`public/overlay.html`、`src/utils/mapLayout.ts`、`src/components/battle/MapRouteView.tsx`
+ファイル: `src-tauri/src/map_layout.rs`（配置の組み立て）、`commands/cache.rs` の `get_map_layout`、`public/minimap.html`、`src/utils/mapLayout.ts`、`src/components/battle/MapRouteView.tsx`
 
 ### 取得
 
-`get_map_layout(map_display)` が `local/cache/kcs2/resources/map/{海域3桁}/{マップ2桁}_info.json`・`_image.json`・`_image.png` を読み、配置とスプライト表全体（data URI）を1回で返す。
+`get_map_layout { mapDisplay }` が `local/cache/kcs2/resources/map/{海域3桁}/{マップ2桁}_info.json`・`_image.json`・`_image.png` を読み、配置とスプライト表全体（data URI）を 1 回で返す。戻り値の型は `map_layout::MapLayout`（TS 側 `mapLayout.ts` の `MapLayout`）。
 
-- `ready=false`: 3ファイルがそろっていない。`_info.json` だけ読めた場合は `spots` を返す
-- PNG は末尾の IEND チャンクまで書かれている場合だけ使う。プロキシはキャッシュをその場で書き込むため、書き込み途中のファイルを読むことがある
-- `missing`: 定義が参照するがスプライト表にないフレーム名（警告ログに出す）
+- `ready = false`: 3 ファイルがそろっていない。`_info.json` だけ読めた場合は `spots` を返す（`spots_only`）。
+- PNG は末尾の IEND チャンクまで書かれている場合だけ使う（`png_is_complete`）。プロキシはキャッシュをその場で書き込むため、書き込み途中のファイルを読むことがある。
+- `missing`: 定義が参照するがスプライト表に無い（または回転して格納された）フレーム名。警告ログに出す。
+- JSON は brotli 圧縮のまま保存された古いキャッシュも読む（`decode_cached_text`）。
+- `mapDisplay` は `"1-5"` の形式のみ受け付ける（`resource_key`: 海域 1〜999、マップ 1〜99）。
 
 ### 再取得（必須）
 
-ゲームがマップのファイルを要求するのは `api_req_map/start` の後で、最初のミニマップ更新より遅い（2026-12-13 の 1-5 では約2秒後）。初めて出撃するマップでは最初の取得が必ず `ready=false` になる。
+ゲームがマップのファイルを要求するのは `api_req_map/start` の後で、最初のミニマップ更新より遅い（2026-12-13 の 1-5 では約 2 秒後）。初めて出撃するマップでは最初の取得が必ず `ready = false` になる。
 
-- ミニマップ: `ready` になるまで500ms間隔で最大120回取得する。その間は「マップデータ取得中…」を表示する。マップ変更・非表示で打ち切る
-- 出撃詳細: 1秒間隔で最大30回
-
-修正前は最初の1回で読めないと同じマップでは読み直さず、「マップデータ未取得」のまま出撃が終わった。
+- ミニマップ: `ready` になるまで 500ms 間隔で最大 120 回（`LOAD_ATTEMPTS`・`LOAD_INTERVAL_MS`）。その間は「マップデータ取得中…」を出す。セル座標だけ先に届けば点線でつないで表示する。マップ変更・非表示で打ち切る。尽きたら「マップデータ未取得」。
+- 出撃詳細（`MapRouteView`）: 1 秒間隔で最大 30 回（`loadMapLayout`）。
 
 ### スプライトの決め方（元クライアント `MapView.addSpot` に合わせる）
 
 | 対象 | フレーム名 | 位置 | 回転 |
 |---|---|---|---|
-| 線 (`spot.line`) | `line.img` が空でなければ `map{key}_{img}`、なければ `map{key}_route_{spot.no}` | `spot + line.(x,y)` が左上 | `line.r` 度、左上を軸 |
-| ルート (`spot.route`) | `map{key}_{route.img}` | `spot + route.(x,y)` が左上 | `route.r` 度、中心を軸 |
+| 背景 (`bg`) | `map{海域3桁}{マップ2桁}_{名前}` | 1200x720 に引き伸ばす | なし |
+| 線 (`spot.line`) | `line.img` が空でなければ `…_{img}`、なければ `…_route_{spot.no}` | `spot + line.(x, y)` が左上 | `line.r` 度、左上を軸 |
+| ルート (`spot.route`) | `…_{route.img}` | `spot + route.(x, y)` が左上 | `route.r` 度、中心を軸 |
 
-線の番号は地点番号 `spot.no` で決まる。線を持つ地点の中での順番ではない（修正前は順番で決めていたため、地点番号が連続しないマップで別の線を描く）。
+線の番号は地点番号 `spot.no` で決まる。線を持つ地点の中での順番ではない（地点番号が連続しないマップで別の線を描く誤りを避ける）。
 
 ### 描画
 
-スプライト表を `<image>` として1つだけ置き、入れ子の `<svg viewBox>` で必要な矩形を切り出す。フレームごとにバックエンドで PNG を復号・切り出し・再符号化する方式（1-5 で9回）はやめた。ミニマップは地図部分をマップごとに1回だけ組み立て、進撃時は通過状態とセルだけを更新する。
+スプライト表を `<image>` として 1 つだけ置き、入れ子の `<svg viewBox>` で必要な矩形を切り出す。ミニマップは地図部分をマップごとに 1 回だけ組み立て、進撃時は通過状態とセルだけを更新する。未通過の線は `grayscale(100%)` と不透明度 40% で弱め、到達したら元の色に戻す（シアンを足すのではなく未通過を引く。元画像が既にシアンのため）。
 
 ### 未確認・未対応
 
-- `spot.route` と回転 `r` の描画は、該当データを持つマップで表示を確認していない（確認済みは 1-5 のみで、どちらも持たない）
-- macOS (WKWebView) での表示は未確認。SVG 内の要素に CSS の `filter: grayscale` が効かない場合、未通過の線は不透明度40%のカラー表示になる
-- 定義の地点1件が読めない形式でも、その地点だけを飛ばして残りを描く。定義全体が読めない場合は警告ログを出して未取得として扱う
+- `spot.route` と回転 `r` の描画は、該当データを持つマップで表示を確認していない（確認済みは 1-5 のみで、どちらも持たない）。
+- macOS (WKWebView) での表示は未確認。SVG 内の要素に CSS の `filter: grayscale` が効かない場合、未通過の線は不透明度 40% のカラー表示になる。
+- 定義の地点 1 件が読めない形式でも、その地点だけを飛ばして残りを描く。定義全体が読めない場合は警告ログを出して未取得として扱う。
+- 敵艦隊アイコン（`enemies`）は描かない。
+- イベント海域でゲージ段階ごとに追加される定義・スプライト表は読まない。該当ファイルの命名は現行クライアントで未確認。
 
-- 敵艦隊アイコン（`enemies`）は描かない
-- イベント海域でゲージ段階ごとに追加される定義・スプライト表は読まない。該当ファイルの命名は現行クライアントで未確認
+## 6. 認識結果バッジの配置（`public/nozaki-timer.html`、2026-12-15 実測）
+
+座標はキャンバス座標。オフライン版（[client-ui.md](client-ui.md)）で元クライアントの表示ツリーの `getBounds()` と描画結果の画素を読み、実際のオーバーレイ HTML を同じ座標系に重ねて確認した。
+
+| 対象 | 元クライアントの実測 | バッジ |
+|---|---|---|
+| 編成カードの COND (58x24) | バナー画像 x 424〜664・y 216〜276。右列は +513、下段は +168 ずつ | バナー右上の 2px 内側。左上 `(604 + 513c, 218 + 168r)` |
+| 艦娘選択一覧の COND (20x18) | 行の当たり判定 x 585〜1123・y 221+43r〜264+43r。一覧パネルは x 528〜535 が影、536〜537 が金色の縁、538 から紙面。所属艦隊マークの画素は x 559〜582、行中心 y 243+43r | 紙面の左余白 `(538, 234 + 43r)`。右端 557 でマークの 1px 手前、中心 y 243+43r |
+| 装備選択一覧の ★ (22x22) | アイコン枠 x 543〜597・y 189+45r〜243+45r（中心 y 216+45r）、行の当たり判定 y 195+45r〜240+45r（中心 217.5+45r）。紙面は x 503 から。アイコン画像は 45px を 1.2 倍で描き、絵柄の左端は最も広い種類で枠の左から 3.6px (x 546.6) | `(523, 206 + 45r)`。右端 545 で全種類のアイコンに掛からず、中心 y 217+45r |
+
+- 表のバッジ座標は `nozaki-timer.html` の `condPositions`・`candidateCondPositions`・`showEquipmentBonusStars` の値と一致する（2026-12-20 照合）。
+- 3 桁の値（COND 100）は 20px 幅に収めるため 10px の字で描く（`three-digit`）。
+- COND の色: 50 以上 `sparkle`（金）、30 未満 `red`、40 未満 `tired`（黄）、それ以外は標準。
+- ★ は `tier` が `large` なら 23px の太字、それ以外は 14px。`title` に「大★：同種の所持装備の最高補正スコアの80%以上」/「小★：プラスの装備ボーナスあり」と補正合計・参照元を入れる。
+- `node scripts/offline/verify-cond-overlay.mjs` が上の表の条件（紙面内、マーク・アイコンに重ならない、行中心、800ms での消去、不正な行番号の無視）を、本番の HTML のスクリプトを最小の DOM で実行して検査する。今回の照合では実行していない（スクリプトの検査式と HTML の値を読んで一致を確認した）。
+
+### 表示の寿命（`nozaki-timer.html`）
+
+- `window.showFleetStatus(timers, conditions, candidateConditions, verifiedFleet)`: タイマー（最大 2）、編成 COND（最大 6）、選択一覧 COND（最大 10）。
+- 選択一覧 COND と ★ は 800ms 後に自動で消える。編成 COND は `verifiedFleet` が真のときだけ 800ms で消える。表示を続けるには Rust 側が再送する。
+- `window.clearVisualConditions()` は選択一覧 COND・認識に基づく編成 COND・★ を消す。入力のたびに `ship_selector::invalidate` が呼ぶ。Windows では入力フック内で `fleet-status` の HWND を直接 `SW_HIDE` し（`ship_selector::signal_input`）、再表示時に `SW_SHOWNOACTIVATE` で戻す（`nozaki_timer::show_overlay`）。
+- タイマーは 250ms 周期で残り時間を描き直す。0 になると「母港更新待ち」。タイマーは別ウィンドウ（`nozaki-timer`）なので入力では消えない。
+
+未確認: 実アプリのゲーム画面上での見た目（本番ゲームの操作は利用者が行う）。確認用ページ `/__offline/selector-preview`・`/__offline/equipment-bonus-preview` は同じ HTML を使う。
+
+## 7. 基地航空隊の補給警告（`game_init.js`）
+
+- `#kc-airbase-supply-warning` を DMM トップフレームの `body` に追加する。`z-index: 99998`（コントロールバーの 1 つ下、ゲーム iframe より上）。
+- 表示は「⛽ 補給 / イベント基地航空隊」。0.85 秒周期で点滅する。
+- ゲーム iframe の中は読まない。判定に使うのはアプリ側のコマンド 2 つの戻り値だけ。
+- 単体テスト `event_map_shows_unsupplied_airbase_warning`（`game_window/mod.rs`）が条件式の存在を検査する。
+
+## 8. 既知の制約
+
+- 戦闘情報はサイズがズームに追従しない（位置だけ追従する）。
+- 羅針盤の画面では、妖精の吹き出しにミニマップが掛かる。吹き出しは画面の下端 (710〜1145, 548〜632) にあり、ボタン・「次」・経験値を避けると重ならない場所が残らない。
+- macOS の位置補正は表示ごとに異なる（陣形ヒント・タイマー・バッジは `(+6s, +30s)`、ミニマップと戦闘情報は `T` を加算）。macOS での位置は確認していない。
+- macOS では重ね表示が常に最前面のままで、`game` の最小化に追従しない。

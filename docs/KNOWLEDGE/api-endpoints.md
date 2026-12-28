@@ -1,191 +1,100 @@
 # API エンドポイント
 
-## レスポンス共通構造
+最終照合: 2026-12-28 / 2cfd838
+
+傍受しているゲーム API と値の意味。振り分けと内部処理の設計は [../SPEC/api-intercept.md](../SPEC/api-intercept.md)。
+「実測」は手元の全ログ（`%LOCALAPPDATA%\com.eo.kancolle-browser\sync\raw_api\`、2026-12-13〜12-20 の 1555 件）で確かめたことを指す。以下 `/kcsapi/` は省略する。
+
+## 共通
 
 ```json
-{ "api_result": 1, "api_result_msg": "成功", "api_data": {...} }
+{ "api_result": 1, "api_result_msg": "成功", "api_data": {} }
 ```
-- `api_data` は `Option<T>` — 一部APIでは `null` が返る
 
-## マスター & プレイヤーデータ
+- 応答本文は `svdata=` で始まる。`api_data` は API によって null になる。
+- リクエストは URL エンコードのフォーム。
+- 振り分けは `api/parse.rs`、戦闘系は `api/battle.rs`、画面の推定は `api/screen.rs`。
 
-| エンドポイント | 概要 | レスポンス |
-|---------------|------|-----------|
-| `api_start2/getData` | マスターデータ (セッション1回) | 艦船・装備・任務等の全マスター |
-| `api_port/port` | 母港 (状態同期ポイント) | 艦隊・資材・任務等の全プレイヤーデータ |
-| `api_get_member/require_info` | ログイン直後の装備一覧 | `api_slot_item[]` |
-| `api_get_member/slot_item` | 装備画面の装備一覧 | `Vec<PlayerSlotItemApi>` |
-| `api_get_member/ship3` | 装備変更後の艦更新 | 艦データ + 艦隊構成 |
-| `api_get_member/ship_deck` | 装備変更後の艦+艦隊更新 | `api_ship_data[]` + `api_deck_data[]` |
-| `api_get_member/questlist` | 任務一覧 | `ApiQuestListResponse` |
-| `api_get_member/deck` | 艦隊一覧 | Fleet配列 (全置換) |
-| `api_get_member/ndock` | 入渠ドック | RepairDock配列 (全置換) |
-| `api_get_member/mapinfo` | 海域情報 | `api_map_info[]` + `api_air_base[]` |
+## 状態を更新するエンドポイント（`parse.rs`）
 
-### api_get_member/material (資材)
+| エンドポイント | 読む値 |
+|---|---|
+| `api_start2/getData` | 艦・艦種・遠征・装備・装備種のマスター |
+| `api_port/port` | 艦・艦隊・資材・入渠・提督情報・`api_combined_flag` |
+| `api_get_member/slot_item` | 所持装備の配列（全置換） |
+| `api_get_member/require_info` | `api_slot_item`（所持装備） |
+| `api_get_member/questlist` | `api_list[]`（`api_no`, `api_state`） |
+| `api_get_member/ship3`, `ship_deck` | `api_ship_data[]`, `api_deck_data[]` |
+| `api_get_member/deck` | 艦隊の配列 |
+| `api_get_member/ndock` | 入渠ドックの配列 |
+| `api_get_member/material` | `{api_id, api_value}` の配列 |
+| `api_get_member/mapinfo` | `api_map_info[]`（ゲージ・イベント海域）、`api_air_base`（基地航空隊） |
+| `api_req_hensei/change` | リクエスト `api_id`(艦隊), `api_ship_idx`, `api_ship_id`（-1=外す、-2=旗艦以外を外す） |
+| `api_req_hensei/preset_select` | 応答が艦隊オブジェクトそのもの |
+| `api_req_kaisou/slot_deprive` | `api_ship_data.api_set_ship` / `api_unset_ship` |
+| `api_req_kaisou/slot_exchange_index` | `api_ship_data`（更新後の 1 隻） |
+| `api_req_kaisou/powerup` | 応答 `api_ship`, `api_deck`。素材艦はリクエスト `api_id_items` から除く |
+| `api_req_hokyu/charge` | `api_ship[]`（`api_fuel`, `api_bull`, `api_onslot`） |
+| `api_req_kousyou/getship` | `api_ship`, `api_slotitem[]` |
+| `api_req_kousyou/createitem` | `api_create_flag`, `api_get_items[]` |
+| `api_req_kousyou/destroyitem2` | リクエスト `api_slotitem_ids`（カンマ区切り） |
+| `api_req_kousyou/destroyship` | リクエスト `api_ship_id`（カンマ区切り）, `api_slot_dest_flag` |
+| `api_req_kousyou/remodel_slot` | `api_remodel_flag`, `api_after_slot`, `api_use_slot_id` |
+| `api_req_quest/start`, `stop` | リクエスト `api_quest_id` |
+| `api_req_quest/clearitemget` | `api_bounus`（戦果は `api_type` 18。[senka.md](./senka.md)） |
+| `api_req_mission/result` | `api_clear_result`, `api_get_material`, `api_get_exp`（ログ出力のみ） |
+| `api_req_map/select_eventmap_rank` | 難易度選択。リクエスト `api_maparea_id`, `api_map_no`, `api_rank` と応答 `api_maphp` |
+| `api_req_ranking/mxltvkpyuklh` | ランキング（暗号化値） |
+| `api_req_practice/battle_result` | `api_win_rank`, `api_get_exp` |
 
-`{api_id, api_value}` の配列 (8要素):
+基地航空隊: `api_get_member/base_air_corps`、`api_req_air_corps/{set_plane,set_action,supply,change_name,change_deployment_base}`、`api_port/airCorpsCondRecoveryWithTimer`（[../SPEC/air-corps.md](../SPEC/air-corps.md)）。
+
+`slot_dest_flag` は 0 なら装備を残し、それ以外（欠落を含む）は装備も失われる扱いにする（`powerup`, `destroyship`）。素材艦・解体艦は全艦隊からも除く。
+
+### 記録だけするもの
+
+`api_req_kaisou/{slotset,slotset_ex,unsetslot_all,preset_slot_select,remodeling}`、`api_req_kousyou/{createship,createship_speedchange}`、`api_req_mission/start`、`api_req_practice/{battle,midnight_battle}`。
+
+装着・改装の結果は、後続の `ship3` / `ship_deck` などで反映する。
+
+### 戦闘・出撃（`api_req_map/` `api_req_sortie/` `api_req_battle_midnight/` `api_req_combined_battle/`）
+
+処理の中身とダメージ形式は [battle.md](./battle.md)、記録は [../SPEC/battle-log.md](../SPEC/battle-log.md)。
+
+### 実測で流れるが状態更新に使わないもの
+
+`api_get_member/{chart_additional_info,furniture,mission,practice,preset_deck,preset_dev_items,preset_slot,unsetslot,useitem}`、`api_req_nyukyo/start`、`api_req_member/{get_incentive,get_practice_enemyinfo,set_oss_condition}`、`api_req_kaisou/{can_preset_slot_select,lock,preset_slot_register,preset_slot_update_exslot_flag}`、`api_req_hensei/*` の一部、`api_start2/get_option_setting`。一部は画面の推定にだけ使う（`screen.rs`）。
+
+## 資材配列
+
+並び（`api_id` 1〜8、位置配列なら添字 0〜7）:
 
 | api_id | 資材 |
-|--------|------|
+|---|---|
 | 1 | 燃料 |
 | 2 | 弾薬 |
 | 3 | 鋼材 |
 | 4 | ボーキサイト |
 | 5 | 高速建造材 |
-| 6 | 高速修復材 (バケツ) |
+| 6 | 高速修復材 |
 | 7 | 開発資材 |
-| 8 | 改修資材 (ネジ) |
+| 8 | 改修資材 |
 
-## 艦隊編成
+5 と 6 の並びの出所は ElectronicObserver `Data/MaterialData.cs` と KC3Kai `Kcsapi.js`。**現在の `api/port.rs` の定数は 5=`MATERIAL_INSTANT_REPAIR`、6=`MATERIAL_INSTANT_BUILD` で、この並びと逆になっている。**
 
-| エンドポイント | 概要 | api_data |
-|---------------|------|----------|
-| `api_req_hensei/change` | 編成変更 | request_bodyから解析 |
-| `api_req_hensei/preset_select` | プリセット読込 | 艦隊データ |
+| 値 | 形式 | 要素数 | 意味 | 確認 |
+|---|---|---|---|---|
+| `port` の `api_material` | `{api_id, api_value}` | 8 | 現在値 | 実測 |
+| `get_member/material` | 同上 | 8 | 現在値 | 実測 |
+| `hokyu/charge` の `api_material` | 位置 | 4 | 補給後の現在値 | 実測 |
+| `destroyship` の `api_material` | 位置 | 4 | 解体後の現在値 | 実測 |
+| `destroyitem2` の `api_get_material` | 位置 | 4 | 入手量 | 実測 |
+| `mission/result` の `api_get_material` | 位置 | 4 | 入手量 | 実測 |
+| `clearitemget` の `api_material` | 位置 | 4 | 入手量 | 実測 |
+| `createitem` の `api_material` | 位置 | 8 | 開発後の現在値 | 未確認（ログに無い） |
 
-## 装備操作
+`hokyu/charge` の `api_use_bou` は搭載機の補充に使ったボーキサイトで、バケツ数ではない（名称と ElectronicObserver の型定義による）。
 
-| エンドポイント | 概要 | api_data |
-|---------------|------|----------|
-| `api_req_kaisou/slotset` | 装備装着 | null (ship3で更新) |
-| `api_req_kaisou/unsetslot_all` | 全装備解除 | null (ship3で更新) |
-| `api_req_kaisou/preset_slot_select` | 装備プリセット読込 | null (ship3で更新) |
-| `api_req_kaisou/slotset_ex` | 補強増設装備 | null (ship3で更新) |
-| `api_req_kaisou/slot_deprive` | 装備剥ぎ | 更新データ |
-| `api_req_kaisou/slot_exchange_index` | 装備入替 | `api_ship_data` (更新済み艦) |
-| `api_req_kaisou/powerup` | 近代化改修 | `api_ship` + `api_deck[]` |
+## 任務の `api_state`
 
-## 建造・廃棄
-
-| エンドポイント | 概要 | api_data | 備考 |
-|---------------|------|----------|------|
-| `api_req_kousyou/createship` | 建造開始 | null | |
-| `api_req_kousyou/createship_speedchange` | 高速建造 | null | |
-| `api_req_kousyou/getship` | 建造完了 | `api_ship` + `api_slotitem[]` + `api_kdock[]` | 艦と初期装備をマージ |
-| `api_req_kousyou/remodel_slot` | 装備改修 | 改修結果 | |
-| `api_req_kousyou/remodeling` | 改装 (改造) | null (ship3で更新) | |
-| `api_req_kousyou/createitem` | 装備開発 | `api_create_flag`, `api_get_items[]`, `api_material[8]` | 資材配列は**8要素** |
-| `api_req_kousyou/destroyitem2` | 装備廃棄 | `api_get_material[4]` | request_body: `api_slotitem_ids` (カンマ区切り) |
-| `api_req_kousyou/destroyship` | 艦解体 | `api_material[4]` + `api_unset_list` | **全艦隊から該当艦IDを除去必須** |
-
-### destroyship の注意点
-- request_body の `api_ship_id` で解体対象を特定
-- **全艦隊 (`state.profile.fleets`)** から該当ship_idを除去すること
-- 艦隊配列に残った無効ship_idはクラッシュ・UI不具合の原因
-
-## 補給
-
-### api_req_hokyu/charge (補給)
-
-レスポンス:
-- `api_ship[]`: 補給された各艦のデータ
-  - `api_id`: 艦ID
-  - `api_fuel`: 燃料
-  - `api_bull`: 弾薬
-  - `api_onslot[]`: 各スロットの搭載機数
-- `api_material[4]`: 位置配列 `[燃料, 弾薬, 鋼材, ボーキ]`
-- `api_use_bou`: 使用バケツ数
-
-**注意**: `api_material` は**位置配列** (api_portのMaterialオブジェクト配列とは異なる形式)
-
-## 遠征
-
-| エンドポイント | 概要 | api_data |
-|---------------|------|----------|
-| `api_req_mission/start` | 遠征開始 | `api_complatetime` (完了タイムスタンプ) |
-| `api_req_mission/result` | 遠征帰還 | `api_get_material[4]`, `api_clear_result`, `api_get_exp` 等 |
-
-- `api_clear_result > 0` で遠征成功
-
-## メンバー設定・アイテム
-
-| エンドポイント | 概要 | api_data |
-|---------------|------|----------|
-| `api_req_member/itemuse` | アイテム使用 (間宮/伊良湖等) | 対象艦の更新データ |
-| `api_req_member/set_oss_condition` | OSS (オンスクリーン設定) 更新 | null |
-| `api_req_member/get_practice_enemyinfo` | 演習相手の艦隊詳細 | 敵艦隊データ |
-| `api_get_member/practice` | 演習相手一覧 | 演習5件 |
-| `api_get_member/useitem` | 所持アイテム一覧 | `api_useitem[]` |
-
-### set_oss_condition
-
-- request_body: `api_language_type=<N>` + `api_oss_items[0..7]=<0|1>` の 8 フラグ
-- レスポンス: 確認のみ (api_data なし)
-- 画面: 編成画面の上部 y<150 付近にトグル UI (要 UI 特定)
-
-## 任務
-
-| エンドポイント | 概要 | api_data |
-|---------------|------|----------|
-| `api_req_quest/start` | 任務受託 | request_bodyから解析 |
-| `api_req_quest/stop` | 任務放棄 | request_bodyから解析 |
-| `api_req_quest/clearitemget` | 任務完了 | `api_bounus` (報酬) |
-
-## 戦闘
-
-### 昼戦 (api_req_sortie)
-| エンドポイント | 概要 |
-|---------------|------|
-| `battle` | 通常昼戦 |
-| `airbattle` | 航空戦 |
-| `ld_airbattle` | 長距離航空戦 |
-| `ld_shooting` | レーダー射撃 |
-| `night_to_day` | 夜→昼戦 |
-
-### 連合艦隊昼戦 (api_req_combined_battle)
-| エンドポイント | 概要 |
-|---------------|------|
-| `battle` | 機動部隊昼戦 |
-| `battle_water` | 水上部隊昼戦 |
-| `each_battle` | 各艦隊昼戦 |
-| `each_battle_water` | 各艦隊水上昼戦 |
-| `ec_battle` | 敵連合昼戦 |
-| `ld_airbattle` | 連合長距離航空 |
-| `ld_shooting` | 連合レーダー射撃 |
-
-### 夜戦 (api_req_battle_midnight)
-| エンドポイント | 概要 |
-|---------------|------|
-| `battle` | 通常夜戦 (昼戦の続き) |
-| `sp_midnight` | 夜戦開始 (昼戦なし) |
-
-### 連合艦隊夜戦 (api_req_combined_battle)
-| エンドポイント | 概要 |
-|---------------|------|
-| `midnight_battle` | 連合夜戦 |
-| `sp_midnight` | 連合夜戦開始 |
-| `ec_midnight_battle` | 敵連合夜戦 |
-| `ec_night_to_day` | 敵連合夜→昼 |
-
-### 戦闘結果 & ナビゲーション
-| エンドポイント | 概要 |
-|---------------|------|
-| `api_req_sortie/battleresult` | 通常戦闘結果 |
-| `api_req_combined_battle/battleresult` | 連合戦闘結果 |
-| `api_req_map/start` | 出撃開始 |
-| `api_req_map/next` | 次ノード進撃 |
-
-### 演習
-| エンドポイント | 概要 | 備考 |
-|---------------|------|------|
-| `api_req_practice/battle` | 演習昼戦 | ApiBattleResponse互換 |
-| `api_req_practice/midnight_battle` | 演習夜戦 | ApiBattleResponse互換 |
-| `api_req_practice/battle_result` | 演習結果 | 出撃追跡不要 |
-
-## その他
-
-| エンドポイント | 概要 |
-|---------------|------|
-| `api_req_ranking/mxltvkpyuklh` | ランキング (raw JSON文字列) |
-
-## 資材配列フォーマットの違い
-
-| API | 形式 | 要素数 |
-|-----|------|--------|
-| `api_port/port` の material | `{api_id, api_value}` オブジェクト配列 | 8 |
-| `api_get_member/material` | `{api_id, api_value}` オブジェクト配列 | 8 |
-| `api_req_hokyu/charge` の api_material | 位置配列 `[燃,弾,鋼,ボ]` | 4 |
-| `destroyitem2` の api_get_material | 位置配列 | 4 |
-| `destroyship` の api_material | 位置配列 | 4 |
-| `createitem` の api_material | 位置配列 | **8** |
+1 = 未受託、2 = 遂行中、3 = 達成（報酬未受領）。2 と 3 を受託中として扱う（`api/quest.rs`）。

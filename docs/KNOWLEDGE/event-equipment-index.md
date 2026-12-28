@@ -1,8 +1,14 @@
 # 2026夏イベント使用装備索引
 
+最終照合: 2026-12-28 / 2cfd838
+
 生成日時: 2026-07-28T18:03:20.512Z
 
-制空シミュ82編成で使われる装備193種。Wikiリンクはkc-webの装備マスター規則から生成する。
+「島風編成」の制空シミュ82編成で使われる装備193種と使用枠数。`src/data/eventEquipmentUsage.json` と ID・使用枠が全件一致し、装備名は `kcWebReference.json` と一致する（2026-12-28 照合）。改修一覧の「イベント」印と並び順は同じ JSON を使う（[../SPEC/improvement.md](../SPEC/improvement.md)）。
+
+後から追加した子猫系の編成（79件）は含まない。
+
+生成元は `scripts/sync-event-equipment-knowledge.mjs`。kc.noro6.net に接続し、この文書と JSON の両方を上書きする。今実行すると `eventFormations.ts` の全161リンクを数えるため集計対象が変わり、この前書きも置き換わる。
 
 | ID | 装備 | カテゴリ | 使用枠 | 機械判定できる役割 |
 |---:|---|---|---:|---|

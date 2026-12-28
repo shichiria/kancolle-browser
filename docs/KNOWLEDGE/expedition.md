@@ -1,35 +1,41 @@
 # 遠征 (Expedition)
 
-## 条件タイプ
+最終照合: 2026-12-28 / 2cfd838
 
-すべての条件はAND論理（全条件を満たす必要あり）。
+アプリが前提にしている遠征の仕様。条件タイプの一覧と判定の実装は [../SPEC/expedition.md](../SPEC/expedition.md)。
 
-- `ShipTypeCount { stype: [i32], count: i32 }` — stype所属で艦数カウント
-- `DrumShipCount { count: i32 }` — ドラム缶を**1つ以上**搭載する艦の数
-- `DrumTotal { count: i32 }` — 艦隊全体のドラム缶総数
-- `FlagshipType { stype: [i32] }` — 旗艦が指定艦種のいずれか
-- `FlagshipLevel { level: i32 }` — 旗艦レベル要件
-- `TotalLevel { level: i32 }` — 全艦レベル合計
-- `TotalFirepower/TotalAntiAir/TotalASW/TotalLOS { value: i32 }` — ステータス合計要件
+## 条件
 
-## CVE (護衛空母) 特殊ケース
+すべて AND。種類は旗艦レベル、合計レベル、隻数、艦種別の隻数、旗艦艦種、護衛艦隊編成、ドラム缶（搭載艦数と総数）、火力・対空・対潜・索敵の合計。
 
-CVEは独立したstypeではない。判定には**両方**必要:
-1. `stype == 7` (CVL)
-2. マスターIDが `CVE_SHIP_IDS` ハードコードセットに含まれる (鳳翔改二/改二戦, 龍鳳改二, 大鷹型 等)
+## 護衛空母
 
-## ドラム缶識別
+独立した stype は無い。`stype == 7`（軽空母）かつマスター ID が `CVE_SHIP_IDS`（`src-tauri/src/expedition/mod.rs`）にあること。
 
-- 装備 `item_type == 30` (輸送機材カテゴリ)
-- `slot` と `slot_ex` の両方を走査する必要あり
+| 艦 | ID |
+|---|---|
+| 鳳翔改二 / 改二戦 | 894, 899 |
+| 龍鳳改二戊 / 改二 | 883, 888 |
+| 瑞鳳改二乙 | 560 |
+| 大鷹 / 改 / 改二 | 526, 380, 529 |
+| 雲鷹 / 改 / 改二 | 884, 382, 889 |
+| 神鷹 / 改 / 改二 | 534, 381, 536 |
+| Langley / 改 | 925, 930 |
+| Gambier Bay / 改 / Mk.II | 544, 396, 707 |
 
-## 大成功条件
+ID と艦名の対応は `kcWebReference.json` で確認した。どの艦をゲームが護衛空母と扱うかは未確認。
 
-- `Regular` — 全艦キラキラ (cond ≥ 50)
-- `Drum` — ≥4隻キラキラ OR 全艦キラキラ
-- `Level` — ≥4隻キラキラ OR 全艦キラキラ
+## ドラム缶
+
+装備の `item_type`（`api_type[2]`）が 30。通常スロットと補強増設の両方を数える。
+
+## 大成功
+
+ゲームでは確率で決まる。アプリは「狙える編成か」だけを示す。キラキラは `cond >= 50`。
+
+- `Regular`: 全艦キラキラ
+- `Drum` / `Level`: 4隻以上、または全艦キラキラ（ドラム缶の余剰や旗艦レベルは見ない簡略化）
 
 ## API
 
-- `api_mission`: `[type, mission_id, return_time, ?]` — `type==0` は遠征なし
-- `return_time` はミリ秒エポック
+艦隊の `api_mission` は `[種別, 遠征ID, 帰還時刻(ミリ秒エポック), ?]`。種別 0 は遠征なし。
