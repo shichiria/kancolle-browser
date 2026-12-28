@@ -67,8 +67,9 @@ mod inner {
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
     use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, GetClientRect, GetMessageW, SetWindowsHookExW, UnhookWindowsHookEx, HHOOK,
-        MSG, MSLLHOOKSTRUCT, WH_MOUSE_LL, WM_LBUTTONDOWN, WM_MOUSEWHEEL, WM_QUIT,
+        CallNextHookEx, GetAncestor, GetClientRect, GetMessageW, GetWindowLongPtrW,
+        SetWindowsHookExW, UnhookWindowsHookEx, WindowFromPoint, GA_ROOT, GWL_EXSTYLE, HHOOK, MSG,
+        MSLLHOOKSTRUCT, WH_MOUSE_LL, WM_LBUTTONDOWN, WM_MOUSEWHEEL, WM_QUIT, WS_EX_TRANSPARENT,
     };
 
     /// A click event detected within the game window.
@@ -97,6 +98,14 @@ mod inner {
     static LAST_CLICK_MS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 
     const DEBOUNCE_MS: i64 = 500;
+
+    /// Whether a click at `pt` lands in the game rather than in another window
+    /// on top of it. The click-through overlays pass the mouse on.
+    unsafe fn game_receives(game: HWND, pt: POINT) -> bool {
+        let target = GetAncestor(WindowFromPoint(pt), GA_ROOT);
+        target == game || GetWindowLongPtrW(target, GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT != 0
+    }
+
     /// Low-level mouse hook callback. Must return quickly.
     unsafe extern "system" fn mouse_hook_proc(
         n_code: i32,
@@ -133,6 +142,11 @@ mod inner {
                         let hook = HOOK_HANDLE.load(Ordering::Relaxed) as HHOOK;
                         return CallNextHookEx(hook, n_code, w_param, l_param);
                     };
+
+                    if !game_receives(hwnd, pt) {
+                        let hook = HOOK_HANDLE.load(Ordering::Relaxed) as HHOOK;
+                        return CallNextHookEx(hook, n_code, w_param, l_param);
+                    }
 
                     let now_ms = chrono::Utc::now().timestamp_millis();
                     crate::ship_selector::signal_input();

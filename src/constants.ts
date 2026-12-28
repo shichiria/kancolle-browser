@@ -2,6 +2,7 @@
 export const STORAGE_KEYS = {
   UI_ZOOM: "ui-zoom",
   SHOW_API_LOG: "show-api-log",
+  SHOW_DEBUG_TAB: "show-debug-tab",
   RAW_API_ENABLED: "raw-api-enabled",
   SHIP_STYPE_FILTERS: "ship-stype-filters",
   EQUIP_TYPE_FILTERS: "equip-type-filters",
@@ -31,7 +32,8 @@ export const EVENTS = {
   FLEET_VIEW_CHANGED: "fleet-view-changed",
   AIR_BASE_UPDATED: "air-base-updated",
   EVENT_MAP_UPDATED: "event-map-updated",
-  EVENT_WINDOW_OPENED: "event-window-opened",
+  MANAGEMENT_TAB_REQUESTED: "management-tab-requested",
+  OVERLAY_SETTINGS_CHANGED: "overlay-settings-changed",
   DRIVE_SYNC_STATUS: "drive-sync-status",
   DRIVE_DATA_UPDATED: "drive-data-updated",
   CLICK_EVENT: "click-event",

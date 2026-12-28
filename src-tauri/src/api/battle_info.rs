@@ -132,44 +132,7 @@ pub fn show_battle_info_overlay(app: &tauri::AppHandle, data: &BattleInfoData) {
             return;
         }
     };
-    let game_win = match app.get_window("game") {
-        Some(w) => w,
-        None => {
-            log::warn!("[BattleInfo] game window not found");
-            return;
-        }
-    };
-
-    // Position at top-left of game window, below control bar
-    let scale = game_win.scale_factor().unwrap_or(1.0);
-    let inner_pos = match game_win.inner_position() {
-        Ok(p) => p,
-        Err(e) => {
-            log::warn!("[BattleInfo] failed to get game window position: {}", e);
-            return;
-        }
-    };
-    let zoom = app
-        .try_state::<crate::AppState>()
-        .map(|s| *crate::lock_or_recover(&s.overlay.game_zoom, "game_zoom"))
-        .unwrap_or(1.0);
-    let bar_h = crate::game_window::CONTROL_BAR_HEIGHT * zoom;
-    let margin = 8.0;
-
-    let x = inner_pos.x + (margin * scale) as i32;
-    let y = inner_pos.y + ((bar_h + margin) * scale) as i32;
-
-    log::debug!(
-        "[BattleInfo] position=({}, {}), scale={}, zoom={}",
-        x,
-        y,
-        scale,
-        zoom
-    );
-
-    if let Err(e) = battle_info_win.set_position(tauri::PhysicalPosition::new(x, y)) {
-        log::warn!("[BattleInfo] failed to set position: {}", e);
-    }
+    crate::overlay::reposition_battle_info(app);
     if let Err(e) = battle_info_win.show() {
         log::warn!("[BattleInfo] failed to show window: {}", e);
     }
@@ -188,6 +151,58 @@ pub fn show_battle_info_overlay(app: &tauri::AppHandle, data: &BattleInfoData) {
     }
 }
 
+/// Show the ships at risk next to the battle info, large enough to be seen
+/// while choosing between advance and retreat, or take the notice away.
+pub(crate) fn refresh_taiha_notice(app: &tauri::AppHandle) {
+    use std::sync::atomic::Ordering;
+    use tauri::Manager;
+
+    let Some(state) = app.try_state::<crate::AppState>() else {
+        return;
+    };
+    let ships = if state.prefs.taiha_alert_enabled.load(Ordering::Relaxed) {
+        crate::lock_or_recover(&state.overlay.taiha_ships, "taiha_ships").clone()
+    } else {
+        Vec::new()
+    };
+    eval(
+        app,
+        &format!("window.setTaiha({})", serde_json::json!(ships)),
+    );
+    let Some(window) = app.get_window("battle-info") else {
+        return;
+    };
+    let result = if !ships.is_empty() {
+        crate::overlay::reposition_battle_info(app);
+        window.show()
+    } else if !state.prefs.battle_info_enabled.load(Ordering::Relaxed) {
+        window.hide()
+    } else {
+        Ok(())
+    };
+    if let Err(error) = result {
+        log::warn!("[BattleInfo] failed to update the 大破 notice: {error}");
+    }
+}
+
+/// Take away the engagement panel after the player switched it off.
+pub(crate) fn clear_battle_info(app: &tauri::AppHandle) {
+    eval(app, "window.hideBattleInfo()");
+    refresh_taiha_notice(app);
+}
+
+fn eval(app: &tauri::AppHandle, script: &str) {
+    use tauri::Manager;
+    match app.get_webview("battle-info-content") {
+        Some(webview) => {
+            if let Err(error) = webview.eval(script) {
+                log::warn!("[BattleInfo] failed to run script: {error}");
+            }
+        }
+        None => log::warn!("[BattleInfo] webview not found"),
+    }
+}
+
 /// Hide battle info window and clear stored data.
 pub fn hide_battle_info_overlay(app: &tauri::AppHandle) {
     use tauri::Manager;
@@ -196,6 +211,8 @@ pub fn hide_battle_info_overlay(app: &tauri::AppHandle) {
     if let Some(state) = app.try_state::<crate::AppState>() {
         *crate::lock_or_recover(&state.overlay.last_battle_info, "last_battle_info") = None;
     }
+    // The window may come back for the 大破 notice before the next battle.
+    eval(app, "window.hideBattleInfo()");
     if let Some(win) = app.get_window("battle-info") {
         if let Err(e) = win.hide() {
             log::warn!("[BattleInfo] failed to hide window: {}", e);

@@ -12,8 +12,12 @@ pub const BATTLE_INFO_ENABLED: &str = "battle_info_enabled";
 pub const FLEET_COND_ENABLED: &str = "fleet_cond_enabled";
 pub const EQUIPMENT_BONUS_ENABLED: &str = "equipment_bonus_enabled";
 pub const SUPPORT_TIMER_ENABLED: &str = "support_timer_enabled";
+pub const MINIMAP_LAYOUT: &str = "minimap_layout.json";
+/// Written up to v0.5.8; read once to keep the chosen place.
 pub const MINIMAP_POSITION: &str = "minimap_position.json";
 pub const MINIMAP_SIZE: &str = "minimap_size.json";
+pub const WINDOW_LAYOUT: &str = "window_layout.json";
+pub const MANAGEMENT_TAB: &str = "management_tab.json";
 pub const SCREENSHOT_SETTINGS: &str = "screenshot_settings.json";
 pub const LAST_EXERCISE_AT_MS: &str = "last_exercise_at_ms.json";
 pub const SUPPORT_TIMERS: &str = "support_timers.json";

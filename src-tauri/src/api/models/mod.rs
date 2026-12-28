@@ -54,7 +54,7 @@ pub struct MasterSlotItemInfo {
 }
 
 /// Information about a player's ship instance
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct ShipInfo {
     pub ship_id: i32,
     pub name: String,

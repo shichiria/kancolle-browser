@@ -16,6 +16,9 @@ use crate::AppState;
 
 const GAME_INIT_SCRIPT_TEMPLATE: &str = include_str!("../game_init.js");
 const GAME_URL: &str = "https://play.games.dmm.com/game/kancolle";
+/// Debug builds can open a local page instead, to check the UI without DMM.
+#[cfg(debug_assertions)]
+const GAME_URL_OVERRIDE: &str = "KANCOLLE_BROWSER_TEST_URL";
 const FALLBACK_EDGE_VERSION: &str = "132.0.0.0";
 static POPUP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
@@ -167,6 +170,26 @@ fn create_game_window(app: &tauri::AppHandle) -> Result<Window<Wry>, String> {
         .min_inner_size(min_width, min_height)
         .build()
         .map_err(|error| error.to_string())
+}
+
+/// The local check page has no HTTPS to intercept, so it needs no trusted CA.
+pub(crate) fn is_ui_check() -> bool {
+    #[cfg(debug_assertions)]
+    return std::env::var_os(GAME_URL_OVERRIDE).is_some();
+    #[cfg(not(debug_assertions))]
+    false
+}
+
+fn game_url() -> Result<Url, String> {
+    #[cfg(debug_assertions)]
+    if let Ok(value) = std::env::var(GAME_URL_OVERRIDE) {
+        let url = Url::parse(&value).map_err(|error| error.to_string())?;
+        if url.host_str() != Some("127.0.0.1") {
+            return Err(format!("{GAME_URL_OVERRIDE} must point to 127.0.0.1"));
+        }
+        return Ok(url);
+    }
+    Url::parse(GAME_URL).map_err(|error| error.to_string())
 }
 
 fn is_allowed_popup_url(url: &Url) -> bool {
@@ -327,12 +350,19 @@ fn create_clickthrough_window(
     height: f64,
 ) -> Result<(), String> {
     info!("Creating {window_label} window");
-    let window = WindowBuilder::new(app, window_label)
+    let builder = WindowBuilder::new(app, window_label);
+    // Owned by the game: above it, minimized with it, never above other apps.
+    #[cfg(target_os = "windows")]
+    let builder = builder
+        .owner(&app.get_window("game").ok_or("Game window not found")?)
+        .map_err(|error| format!("Failed to attach {window_label} to the game: {error}"))?;
+    #[cfg(not(target_os = "windows"))]
+    let builder = builder.always_on_top(true);
+    let window = builder
         .title(window_label)
         .decorations(false)
         .shadow(false)
         .transparent(true)
-        .always_on_top(true)
         .visible(false)
         // Passive overlays must never activate, including during background recognition.
         .focused(false)
@@ -372,18 +402,11 @@ fn create_auxiliary_windows(app: &tauri::AppHandle) -> Result<(), String> {
             140.0,
         ),
         (
-            "expedition-notify",
-            "expedition-notify-content",
-            "expedition-notify.html",
-            250.0,
-            100.0,
-        ),
-        (
-            "exercise-notify",
-            "exercise-notify-content",
-            "exercise-notify.html",
-            360.0,
-            70.0,
+            crate::minimap_window::WINDOW,
+            crate::minimap_window::WEBVIEW,
+            "minimap.html",
+            260.0,
+            156.0,
         ),
         (
             "nozaki-timer",
@@ -405,6 +428,18 @@ fn create_auxiliary_windows(app: &tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// Keep every overlay window on its place over the game canvas.
+fn reposition_overlays(app: &tauri::AppHandle) {
+    if let Err(error) = crate::overlay::reposition_formation_hint(app) {
+        log::warn!("[FormationHint] failed to reposition: {error}");
+    }
+    crate::overlay::reposition_battle_info(app);
+    if let Err(error) = crate::minimap_window::reposition(app) {
+        log::warn!("[Minimap] failed to reposition: {error}");
+    }
+    crate::nozaki_timer::reposition_overlay(app);
+}
+
 fn register_window_events(app: &tauri::AppHandle, game_window: &Window<Wry>) {
     let event_app = app.clone();
     game_window.on_window_event(move |event| match event {
@@ -412,29 +447,18 @@ fn register_window_events(app: &tauri::AppHandle, game_window: &Window<Wry>) {
             if let Some(webview) = event_app.get_webview("game-content") {
                 let _ = webview.set_size(*size);
             }
-            crate::overlay::reposition_formation_hint(&event_app);
-            if event_app
-                .state::<AppState>()
-                .prefs
-                .minimap_enabled
-                .load(Ordering::Relaxed)
-            {
-                let _ = crate::overlay::show_minimap_overlay(&event_app);
+            if let Err(error) = crate::overlay::fit_taiha_dialog(&event_app) {
+                log::warn!("Failed to fit the 大破 dialog: {error}");
             }
-            crate::overlay::reposition_expedition_notification(&event_app);
-            crate::overlay::reposition_exercise_notification(&event_app);
-            crate::overlay::reposition_battle_info(&event_app);
-            crate::nozaki_timer::reposition_overlay(&event_app);
+            reposition_overlays(&event_app);
         }
         tauri::WindowEvent::Moved(_) => {
-            crate::overlay::reposition_formation_hint(&event_app);
-            crate::overlay::reposition_expedition_notification(&event_app);
-            crate::overlay::reposition_exercise_notification(&event_app);
-            crate::overlay::reposition_battle_info(&event_app);
-            crate::nozaki_timer::reposition_overlay(&event_app);
+            reposition_overlays(&event_app);
         }
         tauri::WindowEvent::CloseRequested { .. } => {
             info!("Game window close requested -> exiting app");
+            // The window is already gone when the exit event arrives.
+            crate::window_layout::save(&event_app);
             event_app.exit(0);
         }
         _ => {}
@@ -445,7 +469,7 @@ fn navigate_to_game(app: tauri::AppHandle, webview: Webview<Wry>) {
     tauri::async_runtime::spawn(async move {
         platform::prepare_navigation(&app, &webview).await;
         tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
-        let url = match Url::parse(GAME_URL) {
+        let url = match game_url() {
             Ok(url) => url,
             Err(error) => {
                 log::error!("Invalid game URL: {error}");
@@ -469,6 +493,7 @@ pub(crate) async fn open_game_window(app: tauri::AppHandle) -> Result<(), String
     let port = proxy_port(&app)?;
     info!("Opening game window with proxy: http://127.0.0.1:{port}");
     let game_window = create_game_window(&app)?;
+    crate::window_layout::restore_game(&app, &game_window);
     let game_webview = create_game_webview(&app, &game_window, port).await?;
     add_overlay_webview(&game_window)?;
     create_auxiliary_windows(&app)?;
@@ -487,8 +512,7 @@ pub(crate) async fn close_game_window(app: tauri::AppHandle) -> Result<(), Strin
     for label in [
         "formation-hint",
         "battle-info",
-        "expedition-notify",
-        "exercise-notify",
+        crate::minimap_window::WINDOW,
         "nozaki-timer",
         "fleet-status",
     ] {
@@ -527,15 +551,7 @@ pub(crate) fn set_game_zoom(app: tauri::AppHandle, zoom: f64) -> Result<(), Stri
         .map_err(|error| error.to_string())?;
     let _ = game_webview.set_size(tauri::LogicalSize::new(width, height));
 
-    if app
-        .state::<AppState>()
-        .prefs
-        .minimap_enabled
-        .load(Ordering::Relaxed)
-    {
-        let _ = crate::overlay::show_minimap_overlay(&app);
-    }
-    crate::nozaki_timer::reposition_overlay(&app);
+    reposition_overlays(&app);
     info!(
         "Game zoom set to {}% ({}x{})",
         (zoom * 100.0) as i32,
@@ -568,221 +584,7 @@ pub(crate) fn get_game_mute(state: State<AppState>) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn window_fits_the_zoomed_control_bar_and_game_exactly() {
-        assert_eq!(
-            game_window_inner_size(1.0),
-            (1200.0, 748.0 + MACOS_TITLEBAR_HEIGHT)
-        );
-        // Every zoom the control bar offers (game_init.js `kc-zoom`).
-        for zoom in [0.5, 0.67, 0.75, 1.0, 1.25, 1.5, 2.0] {
-            let (width, height) = game_window_inner_size(zoom);
-            let page_height = height - MACOS_TITLEBAR_HEIGHT;
-            // In page (CSS) pixels the window must show 28px of bar + 720px of game.
-            assert!((width / zoom - GAME_WIDTH).abs() < 1e-9, "zoom {zoom}");
-            assert!(
-                (page_height / zoom - (CONTROL_BAR_HEIGHT + GAME_HEIGHT)).abs() < 1e-9,
-                "zoom {zoom}"
-            );
-        }
-        let (min_width, min_height) = game_window_inner_size(MIN_GAME_ZOOM);
-        assert_eq!(
-            (min_width, min_height),
-            (600.0, 374.0 + MACOS_TITLEBAR_HEIGHT)
-        );
-        let script = build_game_init_script(&BrowserIdentity::fallback());
-        assert!(script.contains(r#"<option value="0.5">50%</option>"#));
-        assert!(!script.contains(r#"<option value="0.4"#));
-    }
-
-    #[test]
-    fn browser_identity_parses_a_supplied_webview_version() {
-        let browser = BrowserIdentity::from_webview_version("151.0.4129.59").unwrap();
-
-        assert_eq!(browser.major_version, "151");
-        assert_eq!(browser.full_version, "151.0.4129.59");
-        assert!(browser.user_agent().contains("Chrome/151.0.4129.59"));
-        assert!(browser.user_agent().contains("Edg/151.0.4129.59"));
-
-        let script = build_game_init_script(&browser);
-        assert!(script.contains(r#"brand: "Microsoft Edge", version: "151""#));
-        assert!(script.contains(r#"uaFullVersion: "151.0.4129.59""#));
-        assert!(script.contains(r#"brand: "Chromium", version: "151.0.4129.59""#));
-        assert!(!script.contains("__KC_"));
-
-        let cdp: serde_json::Value = serde_json::from_str(&browser.cdp_override_params()).unwrap();
-        assert_eq!(cdp["userAgentMetadata"]["brands"][0]["version"], "151");
-        assert_eq!(
-            cdp["userAgentMetadata"]["fullVersionList"][0]["version"],
-            "151.0.4129.59"
-        );
-        assert_eq!(cdp["userAgentMetadata"]["fullVersion"], "151.0.4129.59");
-    }
-
-    #[test]
-    fn browser_identity_rejects_non_version_input() {
-        for invalid in ["", "151", "151.beta.1", "151.0.0.0;alert(1)"] {
-            assert!(BrowserIdentity::from_webview_version(invalid).is_none());
-        }
-    }
-
-    #[test]
-    fn game_init_script_expands_rust_layout_constants() {
-        let script = build_game_init_script(&BrowserIdentity::fallback());
-        assert!(!script.contains("__KC_"));
-        assert!(script.contains("width: 1200px"));
-        assert!(script.contains("height: 720px"));
-        assert!(script.contains("top: 28px"));
-    }
-
-    #[test]
-    fn game_init_script_exits_child_frames_before_touching_browser_state() {
-        let script = build_game_init_script(&BrowserIdentity::fallback());
-        let child_frame_guard = script
-            .find("if (!isTop) return;")
-            .expect("initialization script must exit in child frames");
-        let user_agent_override = script
-            .find("Object.defineProperty(navigator, 'userAgentData'")
-            .expect("user agent override must remain available to the DMM host page");
-        let stylesheet_definition = script
-            .find("var COMMON_CSS")
-            .expect("DMM host-page stylesheet must remain available");
-
-        assert!(child_frame_guard < user_agent_override);
-        assert!(child_frame_guard < stylesheet_definition);
-    }
-
-    #[test]
-    fn game_layout_keeps_dmm_purchase_dialog_above_the_game() {
-        let script = build_game_init_script(&BrowserIdentity::fallback());
-
-        assert!(script.contains("#game_frame"));
-        assert!(script.contains("z-index: 1 !important"));
-        assert!(!script.contains(
-            "if (sibling !== node) sibling.style.setProperty('display', 'none', 'important')"
-        ));
-    }
-
-    #[test]
-    fn game_iframe_disables_its_own_scrollbars() {
-        let script = build_game_init_script(&BrowserIdentity::fallback());
-
-        assert!(script.contains("frame.setAttribute('scrolling', 'no')"));
-    }
-
-    #[test]
-    fn game_control_bar_has_reload_button() {
-        let script = build_game_init_script(&BrowserIdentity::fallback());
-
-        assert!(script.contains("id=\"kc-reload\""));
-        assert!(script.contains("window.location.reload()"));
-    }
-
-    #[test]
-    fn game_control_bar_has_screenshot_button() {
-        let script = build_game_init_script(&BrowserIdentity::fallback());
-
-        assert!(script.contains("id=\"kc-screenshot\""));
-        assert!(script.contains("invoke('take_game_screenshot')"));
-    }
-
-    #[test]
-    fn game_control_bar_does_not_contain_overlay_toggles() {
-        let script = build_game_init_script(&BrowserIdentity::fallback());
-
-        for removed_id in [
-            "id=\"kc-minimap\"",
-            "id=\"kc-formation\"",
-            "id=\"kc-taiha\"",
-            "id=\"kc-battle-info\"",
-        ] {
-            assert!(!script.contains(removed_id));
-        }
-    }
-
-    #[test]
-    fn game_control_bar_opens_event_window() {
-        let script = build_game_init_script(&BrowserIdentity::fallback());
-
-        assert!(script.contains("id=\"kc-event\""));
-        assert!(script.contains("invoke('toggle_event_window')"));
-    }
-
-    #[test]
-    fn event_map_shows_unsupplied_airbase_warning() {
-        let script = build_game_init_script(&BrowserIdentity::fallback());
-
-        assert!(script.contains("id = 'kc-airbase-supply-warning'"));
-        assert!(script.contains("invoke('get_air_bases')"));
-        assert!(script.contains("plane.count) < Number(plane.max_count"));
-        assert!(script.contains("screen === 'SortieSelectEvent' && needsSupply"));
-        assert!(script.contains("kc-airbase-supply-blink"));
-    }
-
-    #[test]
-    fn game_window_has_exercise_refresh_warning() {
-        let module = include_str!("mod.rs");
-        let page = include_str!("../../../public/exercise-notify.html");
-
-        assert!(module.contains("\"exercise-notify\""));
-        assert!(module.contains("reposition_exercise_notification"));
-        assert!(page.contains("window.showExerciseAlert"));
-        assert!(page.contains("\\u6F14\\u7FD2\\u304C\\u672A\\u5B9F\\u65BD"));
-    }
-
-    #[test]
-    fn game_window_has_support_timers() {
-        let module = include_str!("mod.rs");
-        let page = include_str!("../../../public/nozaki-timer.html");
-
-        assert!(module.contains("\"nozaki-timer\""));
-        assert!(module.contains("nozaki_timer::reposition_overlay"));
-        assert!(page.contains("window.showFleetStatus"));
-        assert!(page.contains("Cond"));
-        assert!(page.contains("母港更新待ち"));
-        assert!(module
-            .contains(".focusable(!matches!(window_label, \"nozaki-timer\" | \"fleet-status\"))"));
-        let timer = include_str!("../nozaki_timer.rs");
-        assert!(timer.contains("SW_SHOWNOACTIVATE"));
-    }
-
-    #[test]
-    fn game_popups_only_accept_https_urls() {
-        assert!(is_allowed_popup_url(
-            &Url::parse("https://point.dmm.com/choice/pay").unwrap()
-        ));
-        assert!(!is_allowed_popup_url(
-            &Url::parse("javascript:alert(1)").unwrap()
-        ));
-        assert!(!is_allowed_popup_url(
-            &Url::parse("data:text/html,unsafe").unwrap()
-        ));
-    }
-
-    #[test]
-    fn point_charge_return_urls_close_the_popup() {
-        for url in [
-            "https://point.dmm.com/close?basket_service_type=freegame",
-            "https://point.dmm.com/window/close",
-            "https://point.dmm.com/close.html",
-        ] {
-            assert!(is_point_charge_return_url(&Url::parse(url).unwrap()));
-        }
-
-        assert!(!is_point_charge_return_url(
-            &Url::parse(
-                "https://point.dmm.com/choice/pay?back_url=https%3A%2F%2Fpoint.dmm.com%2Fwindow%2Fclose"
-            )
-            .unwrap()
-        ));
-        assert!(!is_point_charge_return_url(
-            &Url::parse("https://example.com/close?basket_service_type=freegame").unwrap()
-        ));
-    }
-}
+mod tests;
 #[cfg(target_os = "windows")]
 pub(crate) fn capture_selector_image(
     window: &tauri::Window<tauri::Wry>,

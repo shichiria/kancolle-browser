@@ -3,6 +3,7 @@ mod api;
 mod battle_log;
 mod ca;
 mod commands;
+mod control_bar;
 mod cookie;
 mod diagnostics;
 mod drive_sync;
@@ -15,6 +16,7 @@ mod improvement;
 mod log_io;
 mod map_layout;
 mod migration;
+mod minimap_window;
 mod mouse_hook;
 mod nozaki_timer;
 mod overlay;
@@ -27,6 +29,7 @@ mod settings;
 mod ship_selector;
 mod sortie_quest;
 mod ui_event;
+mod window_layout;
 mod window_toggle;
 
 use log::info;
@@ -51,16 +54,6 @@ pub(crate) fn lock_or_recover<'a, T>(mutex: &'a Mutex<T>, name: &str) -> MutexGu
     }
 }
 
-/// Formation hint window offset from game window inner position (physical pixels)
-#[derive(Debug, Default, Clone, Copy)]
-pub struct FormationHintRect {
-    pub dx: i32,
-    pub dy: i32,
-    pub w: u32,
-    pub h: u32,
-    pub visible: bool,
-}
-
 pub struct RuntimeState {
     pub proxy_port: Mutex<u16>,
 }
@@ -79,8 +72,10 @@ pub struct OverlayPrefs {
 pub struct OverlayState {
     /// Last battle info data for re-display on toggle re-enable
     pub last_battle_info: Mutex<Option<crate::api::battle_info::BattleInfoData>>,
-    pub expedition_notify_visible: AtomicBool,
-    pub exercise_notify_visible: AtomicBool,
+    /// The full-window 大破 dialog is up
+    pub taiha_dialog_visible: AtomicBool,
+    /// Ships at risk since the last battle result
+    pub taiha_ships: Mutex<Vec<String>>,
     pub last_exercise_at_ms: std::sync::atomic::AtomicI64,
     pub(crate) support_timers: Mutex<nozaki_timer::SupportTimers>,
     pub(crate) fleet_conds: Mutex<Vec<Vec<i32>>>,
@@ -88,13 +83,15 @@ pub struct OverlayState {
     pub(crate) selector: Mutex<ship_selector::Tracker>,
     pub support_timer_visible: AtomicBool,
     /// Formation hint window offset relative to game window inner position
-    pub formation_hint_rect: Mutex<FormationHintRect>,
+    /// `(x, y, width, height)` on the game canvas while the hint is shown
+    pub formation_hint_rect: Mutex<Option<(f64, f64, f64, f64)>>,
     /// Current game zoom level (1.0 = 100%)
     pub game_zoom: Mutex<f64>,
-    /// Minimap position (logical x, y) — None means use default bottom-right
-    pub minimap_position: Mutex<Option<(f64, f64)>>,
-    /// Minimap size (logical w, h)
-    pub minimap_size: Mutex<(f64, f64)>,
+    pub(crate) minimap_layout: Mutex<minimap_window::MinimapLayout>,
+    /// The player is dragging or resizing the minimap
+    pub minimap_adjusting: AtomicBool,
+    /// Between the start of a battle and its result
+    pub minimap_in_battle: AtomicBool,
 }
 
 pub struct NavigationState {
@@ -108,6 +105,8 @@ pub struct NavigationState {
     pub current_quest_period: Mutex<Option<String>>,
     /// QuestList top-row category filter (出撃 / 演習 / 遠征 / 編成 / その他).
     pub current_quest_category: Mutex<Option<String>>,
+    /// Tab shown in the management window.
+    pub management_tab: Mutex<String>,
 }
 
 /// Application state shared across the app, grouped by responsibility.
@@ -259,18 +258,19 @@ pub fn run() {
             },
             overlay: OverlayState {
                 last_battle_info: Mutex::new(None),
-                expedition_notify_visible: AtomicBool::new(false),
-                exercise_notify_visible: AtomicBool::new(false),
+                taiha_dialog_visible: AtomicBool::new(false),
+                taiha_ships: Mutex::new(Vec::new()),
                 last_exercise_at_ms: std::sync::atomic::AtomicI64::new(0),
                 support_timers: Mutex::new(nozaki_timer::SupportTimers::default()),
                 fleet_conds: Mutex::new(vec![Vec::new(); 4]),
                 ship_selection: Mutex::new(nozaki_timer::ShipSelectionData::default()),
                 selector: Mutex::new(ship_selector::Tracker::default()),
                 support_timer_visible: AtomicBool::new(false),
-                formation_hint_rect: Mutex::new(FormationHintRect::default()),
+                formation_hint_rect: Mutex::new(None),
                 game_zoom: Mutex::new(1.0),
-                minimap_position: Mutex::new(None),
-                minimap_size: Mutex::new((overlay::MINIMAP_DEFAULT_W, overlay::MINIMAP_DEFAULT_H)),
+                minimap_layout: Mutex::new(minimap_window::MinimapLayout::default()),
+                minimap_adjusting: AtomicBool::new(false),
+                minimap_in_battle: AtomicBool::new(false),
             },
             navigation: NavigationState {
                 // Default to Unknown until the first port API arrives.
@@ -278,6 +278,9 @@ pub fn run() {
                 current_fleet: Mutex::new(None),
                 current_quest_period: Mutex::new(None),
                 current_quest_category: Mutex::new(None),
+                management_tab: Mutex::new(window_toggle::restore_management_tab(
+                    &startup_data_dir,
+                )),
             },
         })
         .invoke_handler(tauri::generate_handler![
@@ -286,24 +289,9 @@ pub fn run() {
             ca::install_ca_cert,
             game_window::open_game_window,
             game_window::close_game_window,
-            window_toggle::show_management_window,
-            window_toggle::hide_management_window,
-            window_toggle::toggle_management_window,
-            window_toggle::show_kantai_window,
-            window_toggle::hide_kantai_window,
-            window_toggle::toggle_kantai_window,
-            window_toggle::show_quests_window,
-            window_toggle::hide_quests_window,
-            window_toggle::toggle_quests_window,
-            window_toggle::show_improvement_window,
-            window_toggle::hide_improvement_window,
-            window_toggle::toggle_improvement_window,
-            window_toggle::show_ships_window,
-            window_toggle::hide_ships_window,
-            window_toggle::toggle_ships_window,
-            window_toggle::show_event_window,
-            window_toggle::hide_event_window,
-            window_toggle::toggle_event_window,
+            window_toggle::toggle_view,
+            window_toggle::get_management_tab,
+            window_toggle::report_management_tab,
             commands::get_expeditions,
             commands::check_expedition_cmd,
             commands::get_sortie_quests,
@@ -338,17 +326,17 @@ pub fn run() {
             game_window::screenshot::get_default_screenshot_settings,
             game_window::screenshot::set_screenshot_settings,
             game_window::screenshot::choose_screenshot_directory,
-            overlay::set_overlay_visible,
             overlay::dismiss_overlay,
-            overlay::toggle_minimap,
             overlay::set_minimap_enabled,
             overlay::get_minimap_enabled,
-            overlay::move_minimap,
-            overlay::resize_minimap,
+            minimap_window::set_minimap_adjusting,
+            minimap_window::move_minimap,
+            minimap_window::resize_minimap,
+            minimap_window::reset_minimap_layout,
+            minimap_window::save_minimap_layout,
+            control_bar::get_control_bar_state,
             overlay::set_formation_hint_enabled,
             overlay::get_formation_hint_enabled,
-            overlay::show_expedition_notification,
-            overlay::hide_expedition_notification,
             overlay::set_taiha_alert_enabled,
             overlay::get_taiha_alert_enabled,
             overlay::set_battle_info_enabled,
@@ -433,13 +421,8 @@ pub fn run() {
                 settings::restore_flag(&data_dir, settings::SUPPORT_TIMER_ENABLED, true),
                 Ordering::Relaxed,
             );
-            if let Some(position) = settings::restore_json(&data_dir, settings::MINIMAP_POSITION) {
-                *lock_or_recover(&state.overlay.minimap_position, "minimap_position") =
-                    Some(position);
-            }
-            if let Some(size) = settings::restore_json(&data_dir, settings::MINIMAP_SIZE) {
-                *lock_or_recover(&state.overlay.minimap_size, "minimap_size") = size;
-            }
+            *lock_or_recover(&state.overlay.minimap_layout, "minimap_layout") =
+                minimap_window::restore(&data_dir);
             state.overlay.last_exercise_at_ms.store(
                 settings::restore_json(&data_dir, settings::LAST_EXERCISE_AT_MS).unwrap_or(0),
                 Ordering::Relaxed,
@@ -456,13 +439,9 @@ pub fn run() {
             let _ = std::fs::create_dir_all(&cache_dir);
 
             window_toggle::intercept_close_as_hide(app.handle());
-            practice_alert::start(app.handle().clone());
-            // Auxiliary windows start closed and are opened from the game toolbar.
-            if let Some(window) = app.get_window("event") {
-                if let Err(error) = window.hide() {
-                    log::warn!("Failed to hide event window at startup: {}", error);
-                }
-            }
+            window_layout::restore_auxiliary(app.handle(), &data_dir);
+            window_layout::start_autosave(app.handle().clone());
+            window_toggle::watch_foreground(app.handle().clone());
 
             let handle = app.handle().clone();
             let proxy_data_dir = data_dir.clone();
@@ -479,14 +458,16 @@ pub fn run() {
                         // CA check before opening the game window. Without a trusted
                         // CA the proxy can't intercept HTTPS, so DMM ends up in a
                         // login loop on Windows + WebView2.
-                        if !ensure_ca_installed(&handle).await {
+                        if !game_window::is_ui_check() && !ensure_ca_installed(&handle).await {
                             return;
                         }
 
                         // Auto-open game window once proxy is ready and CA is OK.
                         if let Err(e) = game_window::open_game_window(handle.clone()).await {
                             log::error!("Failed to auto-open game window: {}", e);
+                            return;
                         }
+                        window_layout::reopen(&handle);
                     }
                     Err(e) => {
                         log::error!("Failed to start proxy server: {}", e);
@@ -528,6 +509,7 @@ pub fn run() {
         .run(|app_handle, event| {
             if let tauri::RunEvent::ExitRequested { .. } = &event {
                 crate::action_log::log("Session", "exit-requested", "");
+                window_layout::save(app_handle);
                 // Uninstall mouse hook before exit
                 mouse_hook::uninstall();
 

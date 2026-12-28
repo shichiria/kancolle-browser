@@ -37,7 +37,7 @@
 }
 
 .senka-breakdown {
-  color: #888;
+  color: #9097a8;
   font-weight: 400;
   font-size: 9px;
   margin-left: 2px;
@@ -96,11 +96,11 @@
 
 /* Resource label colors */
 .fuel-color { color: #4caf50; }
-.ammo-color { color: #795548; }
+.ammo-color { color: #b98f7d; }
 .steel-color { color: #9e9e9e; }
 .bauxite-color { color: #ff9800; }
 .repair-color { color: #26c6da; }
-.build-color { color: #ab47bc; }
+.build-color { color: #c97fd8; }
 .dev-color { color: #66bb6a; }
 .improve-color { color: #ef5350; }
 
@@ -127,7 +127,7 @@
 }
 
 .ndock-id {
-  color: #555;
+  color: #9097a8;
 }
 
 .ndock-ship {
@@ -144,11 +144,11 @@
 }
 
 .ndock-empty {
-  color: #444;
+  color: #9097a8;
 }
 
 .ndock-locked {
-  color: #555;
+  color: #9097a8;
   font-style: italic;
 }
 
@@ -195,7 +195,7 @@
 }
 
 .api-log-entry .time {
-  color: #555;
+  color: #9097a8;
   margin-right: 6px;
 }
 

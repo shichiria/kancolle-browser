@@ -14,7 +14,7 @@
 
 .list-count {
   font-size: 10px;
-  color: #666;
+  color: #9097a8;
   margin-left: auto;
   font-variant-numeric: tabular-nums;
 }
@@ -34,7 +34,7 @@
   font-size: 9px;
   padding: 2px 6px;
   background: #1a1a2e;
-  color: #555;
+  color: #7c8190;
   border: 1px solid #0f3460;
   border-radius: 3px;
   cursor: pointer;
@@ -126,7 +126,7 @@
 }
 
 .col-stype {
-  color: #888;
+  color: #9097a8;
   max-width: 80px;
   overflow: hidden;
   text-overflow: ellipsis;

@@ -55,6 +55,7 @@ fn from_api(endpoint: &str) -> Option<crate::ui_event::Screen> {
         | "/kcsapi/api_req_battle_midnight/sp_midnight"
         | "/kcsapi/api_req_combined_battle/battle"
         | "/kcsapi/api_req_combined_battle/each_battle"
+        | "/kcsapi/api_req_combined_battle/airbattle"
         | "/kcsapi/api_req_combined_battle/ld_airbattle"
         | "/kcsapi/api_req_combined_battle/each_battle_water"
         | "/kcsapi/api_req_combined_battle/midnight_battle"

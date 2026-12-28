@@ -382,6 +382,9 @@ pub(super) fn apply(
                     state.profile.fleets[fidx - 1] = ship_ids;
                 }
             }
+            if let Some(ref mut cached) = state.sortie.last_port_summary {
+                fleet::apply_expeditions(&mut cached.fleets, &decks, &state.master.missions);
+            }
             info!("deck: updated {} fleets", decks.len());
             fleet::emit_fleet_update(state, app, crate::nozaki_timer::SyncReason::Observe);
         }

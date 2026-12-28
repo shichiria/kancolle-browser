@@ -42,7 +42,7 @@
 
 .improvement-count {
   font-size: 10px;
-  color: #666;
+  color: #9097a8;
   margin-left: auto;
   font-variant-numeric: tabular-nums;
 }
@@ -68,7 +68,7 @@
   font-size: 9px;
   padding: 2px 6px;
   background: #1a1a2e;
-  color: #555;
+  color: #7c8190;
   border: 1px solid #0f3460;
   border-radius: 3px;
   cursor: pointer;
@@ -104,8 +104,8 @@
 .imp-cost-legend {
   align-self: center;
   margin-left: auto;
-  color: #77869d;
-  font-size: 8px;
+  color: #a7bbc6;
+  font-size: 9px;
   white-space: nowrap;
 }
 
@@ -134,8 +134,7 @@
 }
 
 .imp-row.imp-unavailable {
-  color: #555;
-  opacity: 0.6;
+  color: #7c8190;
 }
 
 .imp-row.imp-match {
@@ -187,7 +186,7 @@
 
 .imp-type {
   font-size: 9px;
-  color: #888;
+  color: #9097a8;
   min-width: 70px;
   max-width: 80px;
   overflow: hidden;
@@ -214,7 +213,7 @@
 }
 
 .imp-row.imp-unavailable .imp-type {
-  color: #444;
+  color: #7c8190;
 }
 
 .imp-base-owned {
@@ -226,11 +225,11 @@
 }
 
 .imp-base-owned.imp-base-owned-zero {
-  color: #777;
+  color: #9097a8;
 }
 
 .imp-row.imp-unavailable .imp-base-owned {
-  color: #555;
+  color: #7c8190;
 }
 
 .imp-readiness-slot {
@@ -261,20 +260,27 @@
   color: #72cad8;
 }
 
+/* Helpers, then materials. Both wrap: a hidden name cannot be acted on. */
+.imp-detail {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 12px;
+  min-width: 0;
+}
+
 .imp-consumed {
   display: flex;
-  gap: 6px;
-  font-size: 9px;
+  flex-wrap: wrap;
+  gap: 0 8px;
+  font-size: 10px;
   color: #aaa;
   min-width: 0;
-  flex-shrink: 1;
-  overflow: hidden;
 }
 
 .imp-consumed-item {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 
 .imp-consumed-item.imp-consumed-zero {
@@ -291,16 +297,16 @@
 }
 
 .imp-row.imp-unavailable .imp-consumed {
-  color: #444;
+  color: #7c8190;
 }
 
 .imp-row.imp-unavailable .imp-owned {
-  color: #444;
+  color: #7c8190;
 }
 
 .imp-row.imp-unavailable .imp-consumed-zero,
 .imp-row.imp-unavailable .imp-owned-zero {
-  color: #555;
+  color: #7c8190;
 }
 
 .imp-history {
@@ -312,40 +318,42 @@
 }
 
 .imp-helpers {
-  color: #aaa;
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  display: flex;
+  flex-wrap: wrap;
+  color: #e0e0e0;
   min-width: 0;
 }
 
-/* 担当艦: name + owned level. Kept inline so the row still ellipsises. */
-.imp-helper + .imp-helper::before {
-  content: ", ";
-  color: #666;
+.imp-helper {
+  white-space: nowrap;
+}
+
+/* 担当艦: name + owned level */
+.imp-helper:not(:last-child)::after {
+  content: "、";
+  color: #7c8190;
 }
 
 .imp-helper-lv {
   margin-left: 2px;
-  font-size: 9px;
+  font-size: 10px;
   color: #26c6da;
   font-variant-numeric: tabular-nums;
 }
 
 /* Not owned — dimmed, no level to show */
 .imp-helper.imp-helper-missing {
-  color: #555;
+  color: #7c8190;
 }
 
 .imp-row.imp-unavailable .imp-helpers {
-  color: #333;
+  color: #7c8190;
 }
 
 .imp-row.imp-unavailable .imp-helper-lv {
-  color: #444;
+  color: #7c8190;
 }
 
 .imp-row.imp-unavailable .imp-helper.imp-helper-missing {
-  color: #2a2a2a;
+  color: #7c8190;
 }

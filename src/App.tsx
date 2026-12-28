@@ -10,7 +10,6 @@ import type {
   MapRecommendationDef,
   SortieQuestDef, ActiveQuestDetail, QuestProgressSummary,
   SortieRecord, BattleLogsResponse,
-  TabId,
 } from "./types";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { HomeportTab } from "./components/homeport";
@@ -24,6 +23,8 @@ import { QuestTab } from "./components/quests";
 import { DebugTab } from "./components/debug";
 import { EventTab } from "./components/event";
 import { OverlaySettingsTab } from "./components/overlay-settings";
+import { useManagementTab } from "./hooks/useManagementTab";
+import { useUiZoom } from "./hooks/useUiZoom";
 
 // View mode is decided once at startup from the Tauri window label.
 // Each window loads the same React bundle; the label distinguishes them.
@@ -72,11 +73,11 @@ function App() {
     const lastDay = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
     return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(lastDay).padStart(2, "0")}`;
   });
-  const [activeTab, setActiveTab] = useState<TabId>("homeport");
-  const [uiZoom, setUiZoom] = useState<number>(() => {
-    const saved = localStorage.getItem(STORAGE_KEYS.UI_ZOOM);
-    return saved ? Number(saved) : 135;
+  const [showDebugTab, setShowDebugTab] = useState<boolean>(() => {
+    return localStorage.getItem(STORAGE_KEYS.SHOW_DEBUG_TAB) === "true";
   });
+  const [activeTab, setActiveTab] = useManagementTab(VIEW_MODE === "management", showDebugTab);
+  const [uiZoom, setUiZoom] = useUiZoom();
   // Google Drive sync state
   const [driveStatus, setDriveStatus] = useState<DriveStatus>({ authenticated: false, syncing: false });
   const [driveLoading, setDriveLoading] = useState(false);
@@ -95,35 +96,6 @@ function App() {
     const interval = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(interval);
   }, []);
-
-  // Expedition completion notification (1 minute before return)
-  const prevNotifyKeyRef = useRef("");
-  useEffect(() => {
-    if (!portData) return;
-
-    const ready: { fleet_id: number; mission_name: string }[] = [];
-    for (const fleet of portData.fleets) {
-      if (!fleet.expedition || fleet.expedition.return_time <= 0) continue;
-      if (fleet.expedition.return_time - now <= 60000) {
-        ready.push({
-          fleet_id: fleet.id,
-          mission_name: fleet.expedition.mission_name,
-        });
-      }
-    }
-
-    const key = ready.map((f) => f.fleet_id).sort().join(",");
-    if (key === prevNotifyKeyRef.current) return;
-    prevNotifyKeyRef.current = key;
-
-    if (ready.length > 0) {
-      invoke("show_expedition_notification", { notifications: ready }).catch(
-        console.error,
-      );
-    } else {
-      invoke("hide_expedition_notification").catch(console.error);
-    }
-  }, [portData, now]);
 
   const refreshBattleLogs = useCallback(async () => {
     try {
@@ -149,10 +121,10 @@ function App() {
     refreshBattleLogsRef.current = refreshBattleLogs;
   }, [refreshBattleLogs]);
 
-  // Re-fetch when view mode or date selection changes
+  // Re-fetch when the date selection changes and whenever the battle tab opens
   useEffect(() => {
     refreshBattleLogs();
-  }, [refreshBattleLogs]);
+  }, [refreshBattleLogs, activeTab === "battle"]);
 
   useEffect(() => {
     const unlistenProxy = listen<number>(EVENTS.PROXY_READY, (event) => {
@@ -351,14 +323,6 @@ function App() {
 
   return (
     <div className="app" style={{ zoom: uiZoom / 100 }}>
-      {/* Toolbar */}
-      <div className="toolbar">
-        <span className="toolbar-title">KanColle Browser</span>
-        <span className={`status ${proxyPort > 0 ? "connected" : ""}`}>
-          {proxyPort > 0 ? `Proxy: ${proxyPort}` : "Proxy starting..."}
-        </span>
-      </div>
-
       {/* Tab bar */}
       <div className="tab-bar">
         <button
@@ -369,10 +333,7 @@ function App() {
         </button>
         <button
           className={`tab-btn ${activeTab === "battle" ? "active" : ""}`}
-          onClick={() => {
-            setActiveTab("battle");
-            refreshBattleLogs();
-          }}
+          onClick={() => setActiveTab("battle")}
         >
           戦闘
           {battleLogs.length > 0 && (
@@ -388,22 +349,29 @@ function App() {
         <button
           className={`tab-btn ${activeTab === "overlay" ? "active" : ""}`}
           onClick={() => setActiveTab("overlay")}
-          style={{ marginLeft: "auto" }}
         >
-          オーバーレイ
+          重ね表示
         </button>
-        <button
-          className={`tab-btn ${activeTab === "debug" ? "active" : ""}`}
-          onClick={() => setActiveTab("debug")}
-        >
-          🐛 Debug
-        </button>
+        {showDebugTab && (
+          <button
+            className={`tab-btn ${activeTab === "debug" ? "active" : ""}`}
+            onClick={() => setActiveTab("debug")}
+          >
+            🐛 Debug
+          </button>
+        )}
         <button
           className={`tab-btn ${activeTab === "options" ? "active" : ""}`}
           onClick={() => setActiveTab("options")}
         >
           設定
         </button>
+        <span
+          className={`proxy-status ${proxyPort > 0 ? "connected" : ""}`}
+          title="ゲームの通信を読み取る中継の状態"
+        >
+          {proxyPort > 0 ? `通信中継 ${proxyPort}` : "通信中継を起動中…"}
+        </span>
       </div>
 
       {/* Main content */}
@@ -445,6 +413,7 @@ function App() {
             onDriveStatusChange={setDriveStatus}
             onDriveLoadingChange={setDriveLoading}
             onShowApiLogChange={setShowApiLog}
+            showDebugTab={showDebugTab} onShowDebugTabChange={setShowDebugTab}
             onRawApiChange={setRawApiEnabled}
             onClearBattleLogs={() => { setBattleLogs([]); setBattleLogsTotal(0); }}
           />

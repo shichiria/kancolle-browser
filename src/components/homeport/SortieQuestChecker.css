@@ -60,7 +60,7 @@
 }
 
 .sortie-quest-status.quest-unknown {
-  color: #888;
+  color: #9097a8;
 }
 
 .sortie-quest-note {
@@ -136,7 +136,7 @@
 
 .quest-progress-label {
   font-size: 10px;
-  color: #888;
+  color: #9097a8;
 }
 
 .quest-progress-badge {
@@ -186,7 +186,7 @@
 
 .qp-count-max {
   font-size: 10px;
-  color: #888;
+  color: #9097a8;
 }
 
 .qp-area-select {

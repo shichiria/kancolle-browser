@@ -129,6 +129,7 @@ export function BattleNodeDetail({
                 <div className="battle-hp-label">{b.enemy_name || "敵艦隊"}</div>
                 <div className="battle-hp-list">
                   {b.enemy_hp.map((hp, idx) => {
+                    if (hp.max <= 0) return null; // cannot be attacked, has no HP
                     const enemy = b.enemy_ships[idx];
                     const enemyName = enemy?.name ?? (enemy ? `ID:${enemy.ship_id}` : undefined);
                     return (

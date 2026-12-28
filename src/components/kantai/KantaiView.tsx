@@ -5,6 +5,7 @@ import { EVENTS } from "../../constants";
 import { FleetPanel } from "../homeport/FleetPanel";
 import { AirBaseTab } from "./AirBaseTab";
 import "./KantaiView.css";
+import { DEFAULT_UI_ZOOM } from "../../hooks/useUiZoom";
 import type {
   PortData, ExpeditionDef, MapRecommendationDef,
   SortieQuestDef, ActiveQuestDetail, QuestProgressSummary,
@@ -50,8 +51,8 @@ export function KantaiView({
 
   const [uiZoom, setUiZoom] = useState<number>(() => {
     const saved = localStorage.getItem(ZOOM_STORAGE_KEY);
-    const parsed = saved ? Number(saved) : 100;
-    return parsed >= MIN_ZOOM && parsed <= MAX_ZOOM ? parsed : 100;
+    const parsed = saved ? Number(saved) : DEFAULT_UI_ZOOM;
+    return parsed >= MIN_ZOOM && parsed <= MAX_ZOOM ? parsed : DEFAULT_UI_ZOOM;
   });
 
   const [airBases, setAirBases] = useState<AirBase[]>([]);
@@ -129,7 +130,7 @@ export function KantaiView({
             onClick={() => setSelectedTab("airbase")}
             title="基地航空隊の状態"
           >
-            🛩 陣形
+            🛩 基地
           </button>
         </div>
         {selectedTab === "airbase" ? (
@@ -169,7 +170,7 @@ export function KantaiView({
         <span className="kantai-zoom-value">{uiZoom}%</span>
         <button
           className="kantai-zoom-reset"
-          onClick={() => setUiZoom(100)}
+          onClick={() => setUiZoom(DEFAULT_UI_ZOOM)}
           title="リセット"
         >
           ↺

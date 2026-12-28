@@ -1,0 +1,19 @@
+.name-search {
+  width: 180px;
+  padding: 3px 8px;
+  font: inherit;
+  font-size: 11px;
+  color: #e0e0e0;
+  background: #1a1a2e;
+  border: 1px solid #1a4080;
+  border-radius: 3px;
+}
+
+.name-search::placeholder {
+  color: #9097a8;
+}
+
+.name-search:focus {
+  outline: none;
+  border-color: #e94560;
+}

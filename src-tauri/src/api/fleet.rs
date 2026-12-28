@@ -230,6 +230,51 @@ mod tests {
         assert_eq!(cached.expedition.as_ref().unwrap().mission_id, 5);
         assert!(cached_fleet(&fleets, 1).is_none());
     }
+
+    #[test]
+    fn a_departing_expedition_is_known_before_the_next_port() {
+        let summary = |id| models::FleetSummary {
+            id,
+            name: format!("第{id}艦隊"),
+            ships: Vec::new(),
+            expedition: None,
+        };
+        let mut fleets = [summary(1), summary(2), summary(3)];
+        fleets[2].expedition = Some(models::ExpeditionInfo {
+            mission_id: 37,
+            mission_name: String::new(),
+            return_time: 1,
+        });
+        // Shape of the recorded api_get_member/deck after api_req_mission/start.
+        let decks: Vec<models::Fleet> = serde_json::from_value(serde_json::json!([
+            { "api_id": 1, "api_mission": [0, 0, 0, 0] },
+            { "api_id": 2, "api_mission": [1, 24, 1_797_703_041_237_i64, 0] },
+            { "api_id": 3, "api_mission": [0, 0, 0, 0] },
+        ]))
+        .unwrap();
+
+        apply_expeditions(&mut fleets, &decks, &std::collections::HashMap::new());
+
+        let returns: Vec<_> = fleets
+            .iter()
+            .map(|fleet| fleet.expedition.as_ref().map(|info| info.return_time))
+            .collect();
+        assert_eq!(returns, [None, Some(1_797_703_041_237), None]);
+    }
+}
+
+/// The deck list sent right after an expedition departs is the first to carry
+/// its return time; the next port response may be minutes away.
+pub(super) fn apply_expeditions(
+    fleets: &mut [models::FleetSummary],
+    decks: &[models::Fleet],
+    master_missions: &std::collections::HashMap<i32, models::MissionInfo>,
+) {
+    for deck in decks {
+        if let Some(fleet) = fleets.iter_mut().find(|fleet| fleet.id == deck.api_id) {
+            fleet.expedition = parse_expedition(&deck.api_mission, master_missions);
+        }
+    }
 }
 
 /// Parse expedition info from a fleet's api_mission array.

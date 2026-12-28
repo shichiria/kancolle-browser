@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 import { STORAGE_KEYS } from "../../constants";
+import { DEFAULT_UI_ZOOM, MAX_UI_ZOOM, MIN_UI_ZOOM } from "../../hooks/useUiZoom";
 import { ClearButton } from "../common";
 import "./SettingsTab.css";
 import type { DriveStatus } from "../../types";
@@ -15,11 +16,13 @@ export interface SettingsTabProps {
   driveStatus: DriveStatus;
   driveLoading: boolean;
   showApiLog: boolean;
+  showDebugTab: boolean;
   rawApiEnabled: boolean;
   onZoomChange: (v: number) => void;
   onDriveStatusChange: (status: DriveStatus) => void;
   onDriveLoadingChange: (v: boolean) => void;
   onShowApiLogChange: (v: boolean) => void;
+  onShowDebugTabChange: (v: boolean) => void;
   onRawApiChange: (v: boolean) => void;
   onClearBattleLogs: () => void;
 }
@@ -29,11 +32,13 @@ export function SettingsTab({
   driveStatus,
   driveLoading,
   showApiLog,
+  showDebugTab,
   rawApiEnabled,
   onZoomChange,
   onDriveStatusChange,
   onDriveLoadingChange,
   onShowApiLogChange,
+  onShowDebugTabChange,
   onRawApiChange,
   onClearBattleLogs,
 }: SettingsTabProps) {
@@ -69,24 +74,17 @@ export function SettingsTab({
           <label className="options-label">UIサイズ</label>
           <input
             type="range"
-            min={50}
-            max={200}
+            min={MIN_UI_ZOOM}
+            max={MAX_UI_ZOOM}
             step={5}
             value={uiZoom}
-            onChange={(e) => {
-              const v = Number(e.target.value);
-              onZoomChange(v);
-              localStorage.setItem(STORAGE_KEYS.UI_ZOOM, String(v));
-            }}
+            onChange={(e) => onZoomChange(Number(e.target.value))}
             className="options-slider"
           />
           <span className="options-value">{uiZoom}%</span>
           <button
             className="options-reset-btn"
-            onClick={() => {
-              onZoomChange(135);
-              localStorage.setItem(STORAGE_KEYS.UI_ZOOM, "135");
-            }}
+            onClick={() => onZoomChange(DEFAULT_UI_ZOOM)}
           >
             リセット
           </button>
@@ -269,6 +267,20 @@ export function SettingsTab({
               }}
             />
             <span className="options-toggle-text">母港にAPIログを表示</span>
+          </label>
+        </div>
+        <div className="options-row">
+          <label className="options-label">デバッグ画面</label>
+          <label className="options-toggle">
+            <input
+              type="checkbox"
+              checked={showDebugTab}
+              onChange={(e) => {
+                onShowDebugTabChange(e.target.checked);
+                localStorage.setItem(STORAGE_KEYS.SHOW_DEBUG_TAB, String(e.target.checked));
+              }}
+            />
+            <span className="options-toggle-text">Debugタブを表示（画面認識の調査用）</span>
           </label>
         </div>
         <div className="options-row">

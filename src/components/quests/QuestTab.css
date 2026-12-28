@@ -3,8 +3,8 @@
   flex-direction: column;
   height: 100%;
   padding: 10px;
-  background-color: #1e1e1e;
-  color: #d4d4d4;
+  background-color: #1a1a2e;
+  color: #e0e0e0;
   overflow: hidden;
 }
 
@@ -21,8 +21,8 @@
 }
 
 .filter-options {
-  font-size: 0.9em;
-  color: #ccc;
+  font-size: 12px;
+  color: #c8ccd6;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -33,23 +33,29 @@
 }
 
 .view-selector button {
-  background: #333;
-  border: 1px solid #444;
-  color: #ccc;
+  background: #16213e;
+  border: 1px solid #0f3460;
+  color: #c8ccd6;
   padding: 5px 15px;
   cursor: pointer;
   border-radius: 4px;
 }
 
 .view-selector button.active {
-  background: #007acc;
+  background: #1a4080;
   color: white;
-  border-color: #007acc;
+  border-color: #1a4080;
 }
 
 .quest-list {
   flex: 1;
   overflow-y: auto;
+}
+
+.quest-pin-hint {
+  margin: 0 0 12px;
+  color: #9097a8;
+  font-size: 12px;
 }
 
 .quest-section {
@@ -59,8 +65,8 @@
 .quest-section h3 {
   margin: 0 0 10px 0;
   padding-bottom: 5px;
-  border-bottom: 1px solid #444;
-  color: #eee;
+  border-bottom: 1px solid #0f3460;
+  color: #e0e0e0;
   font-size: 1.1em;
 }
 
@@ -71,8 +77,8 @@
 }
 
 .quest-card {
-  background: #2d2d2d;
-  border: 1px solid #3e3e3e;
+  background: #16213e;
+  border: 1px solid #0f3460;
   border-radius: 6px;
   padding: 10px;
   display: flex;
@@ -82,12 +88,12 @@
 }
 
 .quest-card.active {
-  border-color: #007acc;
-  box-shadow: 0 0 5px rgba(0, 122, 204, 0.3);
+  border-color: #6cc4ff;
+  box-shadow: 0 0 5px rgba(108, 196, 255, 0.35);
 }
 
 .quest-card.pinned {
-  background: #2d3a4d;
+  background: #1b3052;
 }
 
 .quest-header {
@@ -97,7 +103,7 @@
 }
 
 .quest-id {
-  color: #569cd6;
+  color: #8fb8d8;
   font-family: monospace;
   font-weight: bold;
 }
@@ -111,17 +117,17 @@
 }
 
 .active-badge {
-  background: #0e639c;
+  background: #1a4080;
   color: white;
-  font-size: 0.75em;
+  font-size: 11px;
   padding: 2px 6px;
   border-radius: 10px;
 }
 
 .pinned-badge {
-  background: #b58900;
+  background: #8a6700;
   color: white;
-  font-size: 0.75em;
+  font-size: 11px;
   padding: 2px 6px;
   border-radius: 10px;
   white-space: nowrap;
@@ -136,12 +142,12 @@
 .quest-meta {
   display: flex;
   justify-content: space-between;
-  font-size: 0.85em;
-  color: #999;
+  font-size: 11px;
+  color: #9097a8;
 }
 
 .quest-area {
-  background: #3c3c3c;
+  background: #0f3460;
   padding: 1px 6px;
   border-radius: 3px;
 }
@@ -155,18 +161,18 @@
 .progress-bar {
   flex: 1;
   height: 6px;
-  background: #1e1e1e;
+  background: #1a1a2e;
   border-radius: 3px;
   overflow: hidden;
 }
 
 .progress-fill {
   height: 100%;
-  background: #4ec9b0;
+  background: #26c6da;
 }
 
 .progress-text {
-  font-size: 0.85em;
+  font-size: 11px;
   font-family: monospace;
   min-width: 45px;
   text-align: right;
@@ -182,24 +188,24 @@
 .subgoal-item {
   display: flex;
   justify-content: space-between;
-  font-size: 0.8em;
-  background: #1e1e1e;
+  font-size: 11px;
+  background: #1a1a2e;
   padding: 2px 6px;
   border-radius: 3px;
 }
 
 .subgoal-name {
-  color: #bbb;
+  color: #c8ccd6;
 }
 
 .subgoal-count {
   font-family: monospace;
-  color: #4ec9b0;
+  color: #26c6da;
 }
 
 .combined-requirements {
-  background: #252526;
-  border: 1px solid #007acc;
+  background: #16213e;
+  border: 1px solid #1a4080;
   border-radius: 6px;
   padding: 10px 15px;
   margin-bottom: 15px;
@@ -207,15 +213,15 @@
 
 .combined-requirements h4 {
   margin: 0 0 8px 0;
-  color: #569cd6;
-  font-size: 0.9em;
+  color: #8fb8d8;
+  font-size: 12px;
 }
 
 .combined-requirements ul {
   margin: 0;
   padding-left: 20px;
-  color: #cccccc;
-  font-size: 0.85em;
+  color: #c8ccd6;
+  font-size: 11px;
 }
 
 .combined-requirements li {

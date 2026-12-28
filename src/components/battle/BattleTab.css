@@ -38,7 +38,7 @@
 
 .battle-record-count {
   font-size: 10px;
-  color: #666;
+  color: #9097a8;
   margin-left: auto;
   font-variant-numeric: tabular-nums;
 }
@@ -113,7 +113,9 @@
 
 .br-ranks {
   display: flex;
-  gap: 2px;
+  gap: 4px;
+  /* A usual sortie has up to six battles; the names stay in one column. */
+  min-width: 72px;
   flex-shrink: 0;
 }
 
@@ -133,7 +135,7 @@
 }
 
 .br-time {
-  color: #555;
+  color: #9097a8;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
   flex-shrink: 0;

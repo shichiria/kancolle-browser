@@ -126,8 +126,8 @@
             background: #16213e;
             display: flex;
             align-items: center;
-            padding: 0 8px;
-            gap: 8px;
+            padding: 0 6px;
+            gap: 6px;
             font-family: -apple-system, BlinkMacSystemFont, sans-serif;
             font-size: 11px;
             color: #e0e0e0;
@@ -147,22 +147,68 @@
         }
         #kc-control-bar select:hover { background: #1a4080; }
         #kc-control-bar button {
+            flex: none;
             font-size: 12px;
-            padding: 1px 8px;
+            padding: 1px 6px;
             background: #0f3460;
             color: #e0e0e0;
             border: 1px solid #1a4080;
             border-radius: 3px;
             cursor: pointer;
             line-height: 1.4;
+            white-space: nowrap;
         }
         #kc-control-bar button:hover { background: #1a4080; }
+        #kc-control-bar button:focus-visible { outline: 2px solid #4fc3f7; }
+        /* Filled: switched on. Underlined: that window is open. */
+        #kc-control-bar button[aria-pressed="true"] {
+            background: #1f6fb2;
+            border-color: #6cc4ff;
+            color: #ffffff;
+        }
+        #kc-control-bar button[data-view][aria-pressed="true"] {
+            background: #1a4080;
+            border-color: #1a4080;
+            box-shadow: inset 0 -3px 0 #ffca45;
+        }
+        #kc-control-bar #kc-display { min-width: 80px; }
+        #kc-control-bar #kc-adjust[aria-pressed="true"] {
+            background: #ffca45;
+            border-color: #ffca45;
+            color: #1a1a2e;
+            font-weight: 700;
+        }
+        #kc-control-bar button.warn,
         #kc-control-bar button.muted {
             background: rgba(233,69,96,0.2);
-            border-color: rgba(233,69,96,0.4);
+            border-color: rgba(233,69,96,0.7);
         }
-        #kc-control-bar .spacer { flex: 1; }
-        #kc-control-bar .label { font-size: 10px; color: #666; }
+        #kc-control-bar .group { display: flex; align-items: center; gap: 4px; flex: none; }
+        #kc-control-bar [hidden] { display: none; }
+        #kc-control-bar .divider { flex: none; width: 1px; height: 16px; background: #34557a; }
+        #kc-notices {
+            flex: 1 1 0;
+            min-width: 0;
+            display: flex;
+            gap: 8px;
+            overflow: hidden;
+            white-space: nowrap;
+            font-size: 12px;
+        }
+        #kc-notices .due { color: #ffca45; font-weight: 700; }
+        #kc-notices span { flex: none; }
+        /* Right-aligned, but when space runs out the first notice stays whole. */
+        #kc-notices span:first-child { margin-left: auto; }
+        #kc-notices .danger {
+            flex: 0 1 auto;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            padding: 0 6px;
+            border-radius: 3px;
+            background: #c62828;
+            color: #ffffff;
+            font-weight: 700;
+        }
         #kc-airbase-supply-warning {
             position: fixed;
             left: 278px;
@@ -317,32 +363,87 @@
     // Control bar — top frame only
     if (!isTop) return;
 
+    // One button per view: [id for toggle_view, icon, label, description].
+    // The first three share the management window.
+    var VIEWS = [
+        ['homeport', '\u{1f4ca}', '母港', '資源・戦果・全艦隊'],
+        ['battle', '\u{2694}', '戦闘', '出撃の記録'],
+        ['equips', '\u{1f52b}', '装備', '所持装備の一覧'],
+        ['quests', '\u{1f4dc}', '任務', '受注中の任務と条件'],
+        ['kantai', '\u{2693}', '艦隊', '艦隊ごとの状態と基地航空隊'],
+        ['ships', '\u{1f467}', '艦娘', '所持艦の一覧'],
+        ['improvement', '\u{1f527}', '改修', '本日の改修'],
+        ['event', '\u{1f3aa}', 'イベント', 'イベント海域の進行']
+    ];
+    var SETTINGS_VIEW = ['options', '\u{2699}', '設定', 'アプリの設定'];
+    // Overlays switched from the 重ね表示 row: [state key, command, label, description].
+    var OVERLAYS = [
+        ['formation_hint', 'set_formation_hint_enabled', '陣形候補', '前回選んだ陣形を枠で示す'],
+        ['battle_info', 'set_battle_info_enabled', '戦闘情報', '交戦形態と制空状態'],
+        ['fleet_cond', 'set_fleet_cond_enabled', 'Cond', '編成画面と艦娘選択のCond値'],
+        ['equipment_bonus', 'set_equipment_bonus_enabled', '装備★', '装備選択のボーナス'],
+        ['support_timer', 'set_support_timer_enabled', '修理タイマー', '泊地修理・給糧の残り時間'],
+        ['taiha_alert', 'set_taiha_alert_enabled', '大破警告', '大破艦がいるときの警告']
+    ];
+    var CIRCLED = ['', '①', '②', '③', '④'];
+    var STATE_INTERVAL_MS = 1000;
+    var RELOAD_CONFIRM_MS = 3000;
+    var DISPLAY_ROW_IDLE_MS = 5000;
+    var EXPEDITION_DUE_MS = 60000;
+    var FAILURE_SHOWN_MS = 5000;
+    var MISSES_SHOWN = 3;
+
+    function viewButton(view) {
+        return '<button data-view="' + view[0] + '" title="' + view[3] + '">'
+            + view[1] + ' ' + view[2] + '</button>';
+    }
+
+    function overlayButton(overlay) {
+        return '<button data-overlay="' + overlay[0] + '" title="' + overlay[3] + '">'
+            + overlay[2] + '</button>';
+    }
+
+    function call(command, args) {
+        if (!window.__TAURI_INTERNALS__) return Promise.reject(new Error('app is not ready'));
+        return window.__TAURI_INTERNALS__.invoke(command, args);
+    }
+
+    // 45分 below an hour, 3:20 above it.
+    function remaining(ms) {
+        var minutes = Math.ceil(ms / 60000);
+        if (minutes < 60) return minutes + '分';
+        return Math.floor(minutes / 60) + ':' + String(minutes % 60).padStart(2, '0');
+    }
+
     function addControlBar() {
         if (document.getElementById('kc-control-bar')) return;
         var parent = document.body || document.documentElement;
         if (!parent) return;
         var bar = document.createElement('div');
         bar.id = 'kc-control-bar';
-        bar.innerHTML = '<select id="kc-zoom">'
+        bar.innerHTML = '<select id="kc-zoom" title="ゲームの表示倍率">'
             + '<option value="0.5">50%</option>'
             + '<option value="0.67">67%</option>'
             + '<option value="0.75">75%</option>'
-            + '<option value="1">100%</option>'
+            + '<option value="1" selected>100%</option>'
             + '<option value="1.25">125%</option>'
             + '<option value="1.5">150%</option>'
             + '<option value="2">200%</option>'
             + '</select>'
-            + '<button id="kc-mute">\u{1f50a}</button>'
-            + '<button id="kc-reload" title="ゲームをリロード">\u{21bb} リロード</button>'
+            + '<button id="kc-mute" title="ゲームの音を消す">\u{1f50a}</button>'
             + '<button id="kc-screenshot" title="ゲーム画面をPNG保存">\u{1f4f7} 撮影</button>'
-            + '<button id="kc-quest" title="\u{4EFB}\u{52D9}\u{30A6}\u{30A3}\u{30F3}\u{30C9}\u{30A6}">\u{1F4DC} \u{4EFB}\u{52D9}</button>'
-            + '<button id="kc-kantai" title="\u{8266}\u{968A}\u{30D1}\u{30CD}\u{30EB}">\u{2693} \u{8266}\u{968A}</button>'
-            + '<button id="kc-improve" title="\u{6539}\u{4FEE}\u{30A6}\u{30A3}\u{30F3}\u{30C9}\u{30A6}">\u{1F527} \u{6539}\u{4FEE}</button>'
-            + '<button id="kc-ships" title="\u{8266}\u{5A18}\u{30A6}\u{30A3}\u{30F3}\u{30C9}\u{30A6}">\u{1F467} \u{8266}\u{5A18}</button>'
-            + '<button id="kc-event" title="\u{30A4}\u{30D9}\u{30F3}\u{30C8}\u{9032}\u{884C}\u{7BA1}\u{7406}">\u{1F3AA} \u{30A4}\u{30D9}\u{30F3}\u{30C8}</button>'
-            + '<span class="spacer"></span>'
-            + '<span class="label">KanColle Browser</span>'
-            + '<button id="kc-mgmt" title="\u{7BA1}\u{7406}\u{30D1}\u{30CD}\u{30EB}">\u{1F4CA} \u{7BA1}\u{7406}</button>';
+            + '<span class="divider"></span>'
+            // Left of the row they swap, so that they never move under the mouse.
+            + '<button id="kc-minimap" title="出撃中のミニマップを表示 / 非表示">\u{1f5fa} ミニマップ</button>'
+            + '<button id="kc-display" title="ゲームに重ねる表示を選ぶ">\u{1f441} 重ね表示</button>'
+            + '<span class="divider"></span>'
+            + '<span class="group" id="kc-views">' + VIEWS.map(viewButton).join('') + '</span>'
+            + '<span class="group" id="kc-switches" hidden>' + OVERLAYS.map(overlayButton).join('')
+            + '<button id="kc-adjust" title="ミニマップをドラッグで動かす・大きさを変える">ミニマップを動かす</button>'
+            + '<button id="kc-adjust-reset" hidden title="ミニマップを最初の位置と大きさに戻す">元の位置へ</button></span>'
+            + '<span id="kc-notices"></span>'
+            + '<span class="group">' + viewButton(SETTINGS_VIEW) + '</span>'
+            + '<button id="kc-reload" title="ゲームをリロード">\u{21bb}</button>';
         parent.appendChild(bar);
 
         // Event-map LBAS supply warning. This lives in the trusted DMM host
@@ -419,12 +520,6 @@
             window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke('toggle_game_mute', { muted: muted });
         });
 
-        // Reload the DMM host page. This recreates the game iframe naturally
-        // while preserving the WebView2 session, cookies, and proxy settings.
-        document.getElementById('kc-reload').addEventListener('click', function() {
-            window.location.reload();
-        });
-
         var screenshotBtn = document.getElementById('kc-screenshot');
         screenshotBtn.addEventListener('click', function() {
             if (!window.__TAURI_INTERNALS__ || screenshotBtn.disabled) return;
@@ -449,41 +544,153 @@
                 });
         });
 
-        // Management panel toggle (show/hide React SPA window)
-        var mgmtBtn = document.getElementById('kc-mgmt');
-        mgmtBtn.addEventListener('click', function() {
-            window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke('toggle_management_window');
+        // --- Views, overlay switches and notices, driven by one app state ---
+        var barState = { open: [], overlays: {}, taiha: [], expeditions: [] };
+        var failure = '';
+        var misses = 0;
+        var byId = function(id) { return document.getElementById(id); };
+        var viewButtons = bar.querySelectorAll('[data-view]');
+        var overlayButtons = bar.querySelectorAll('[data-overlay]');
+
+        function press(button, on) {
+            button.setAttribute('aria-pressed', on ? 'true' : 'false');
+        }
+
+        function notice(text, className, title) {
+            var item = document.createElement('span');
+            item.className = className;
+            item.textContent = text;
+            item.title = title || text;
+            return item;
+        }
+
+        function renderNotices() {
+            var items = [];
+            if (misses >= MISSES_SHOWN) items.push(notice('アプリの状態を取得できません', 'danger', '表示が古い可能性があります'));
+            else if (failure) items.push(notice('操作できませんでした', 'danger', failure));
+            if (barState.taiha.length) {
+                // Nothing else matters until the choice between advance and retreat.
+                var ships = barState.taiha.join('・');
+                var count = barState.taiha.length > 1 ? barState.taiha.length + '隻 ' : ' ';
+                items.push(notice('\u{26a0} 大破' + count + ships, 'danger', '進撃すると沈む可能性があります: ' + ships));
+                byId('kc-notices').replaceChildren.apply(byId('kc-notices'), items);
+                return;
+            }
+            if (barState.exercise_minutes) {
+                items.push(notice('演習 ' + barState.exercise_minutes + '分', 'due', '演習が残っています。あと' + barState.exercise_minutes + '分で相手が更新されます'));
+            }
+            barState.expeditions.forEach(function(expedition, index) {
+                var left = expedition.return_time - Date.now();
+                var due = left <= EXPEDITION_DUE_MS;
+                items.push(notice(
+                    (index ? '' : '\u{26f5} ') + CIRCLED[expedition.fleet_id] + (due ? '帰投' : remaining(left)),
+                    due ? 'due' : '',
+                    '第' + expedition.fleet_id + '艦隊 ' + expedition.name + (due ? ' 帰投' : ' あと ' + remaining(left))
+                ));
+            });
+            byId('kc-notices').replaceChildren.apply(byId('kc-notices'), items);
+        }
+
+        function renderBar() {
+            viewButtons.forEach(function(button) {
+                press(button, barState.open.indexOf(button.dataset.view) >= 0);
+            });
+            overlayButtons.forEach(function(button) {
+                press(button, !!barState.overlays[button.dataset.overlay]);
+            });
+            press(byId('kc-minimap'), !!barState.overlays.minimap);
+            press(byId('kc-adjust'), !!barState.minimap_adjusting);
+            byId('kc-adjust-reset').hidden = !barState.minimap_adjusting;
+            byId('kc-adjust').textContent = barState.minimap_adjusting ? '位置を決定' : 'ミニマップを動かす';
+            renderNotices();
+        }
+
+        function refreshBar() {
+            return call('get_control_bar_state').then(function(state) {
+                barState = state;
+                misses = 0;
+                renderBar();
+            }).catch(function() {
+                // One miss is normal while the page loads; more means that the
+                // notices no longer follow the game.
+                misses++;
+                renderBar();
+            });
+        }
+
+        function run(command, args) {
+            return call(command, args).then(function() {
+                failure = '';
+            }, function(error) {
+                failure = command + ': ' + error;
+                console.error(failure);
+                setTimeout(function() { failure = ''; }, FAILURE_SHOWN_MS);
+            }).then(refreshBar);
+        }
+
+        viewButtons.forEach(function(button) {
+            button.addEventListener('click', function() {
+                run('toggle_view', { view: button.dataset.view });
+            });
+        });
+        OVERLAYS.forEach(function(overlay) {
+            bar.querySelector('[data-overlay="' + overlay[0] + '"]').addEventListener('click', function() {
+                run(overlay[1], { enabled: !barState.overlays[overlay[0]] });
+            });
+        });
+        byId('kc-minimap').addEventListener('click', function() {
+            run('set_minimap_enabled', { enabled: !barState.overlays.minimap });
+        });
+        byId('kc-adjust').addEventListener('click', function() {
+            run('set_minimap_adjusting', { adjusting: !barState.minimap_adjusting });
+        });
+        byId('kc-adjust-reset').addEventListener('click', function() { run('reset_minimap_layout'); });
+
+        // 重ね表示 swaps the row of views for the overlay switches, so nothing has
+        // to open over the game. It swaps back once the mouse has left the bar.
+        var displayTimer = null;
+        function showSwitches(on) {
+            clearTimeout(displayTimer);
+            byId('kc-switches').hidden = !on;
+            byId('kc-views').hidden = on;
+            byId('kc-display').textContent = on ? '\u{2190} 戻る' : '\u{1f441} 重ね表示';
+        }
+        byId('kc-display').addEventListener('click', function() {
+            var opening = byId('kc-switches').hidden;
+            showSwitches(opening);
+            // Its button is out of sight now, and the map would keep the mouse.
+            if (!opening && barState.minimap_adjusting) run('set_minimap_adjusting', { adjusting: false });
+        });
+        bar.addEventListener('mouseenter', function() { clearTimeout(displayTimer); });
+        bar.addEventListener('mouseleave', function() {
+            clearTimeout(displayTimer);
+            displayTimer = setTimeout(function() {
+                if (!barState.minimap_adjusting) showSwitches(false);
+            }, DISPLAY_ROW_IDLE_MS);
         });
 
-        // Kantai (fleet) panel toggle
-        var kantaiBtn = document.getElementById('kc-kantai');
-        kantaiBtn.addEventListener('click', function() {
-            window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke('toggle_kantai_window');
+        // Reloading drops the connection, which during a sortie costs the
+        // battle: ask for a second click then, and only then.
+        var reloadBtn = byId('kc-reload');
+        var reloadArmed = false;
+        reloadBtn.addEventListener('click', function() {
+            if (barState.in_sortie && !reloadArmed) {
+                reloadArmed = true;
+                reloadBtn.textContent = '出撃中 もう一度押すと再読込';
+                reloadBtn.className = 'warn';
+                setTimeout(function() {
+                    reloadArmed = false;
+                    reloadBtn.textContent = '\u{21bb}';
+                    reloadBtn.className = '';
+                }, RELOAD_CONFIRM_MS);
+                return;
+            }
+            window.location.reload();
         });
 
-        // Quest window toggle
-        var questBtn = document.getElementById('kc-quest');
-        questBtn.addEventListener('click', function() {
-            window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke('toggle_quests_window');
-        });
-
-        // Improvement (\u{6539}\u{4FEE}) window toggle
-        var improveBtn = document.getElementById('kc-improve');
-        improveBtn.addEventListener('click', function() {
-            window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke('toggle_improvement_window');
-        });
-
-        // Ship list (\u{8266}\u{5A18}) window toggle
-        var shipsBtn = document.getElementById('kc-ships');
-        shipsBtn.addEventListener('click', function() {
-            window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke('toggle_ships_window');
-        });
-
-        // Event progress window toggle
-        var eventBtn = document.getElementById('kc-event');
-        eventBtn.addEventListener('click', function() {
-            window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke('toggle_event_window');
-        });
+        renderBar();
+        refreshBar();
+        setInterval(refreshBar, STATE_INTERVAL_MS);
     }
 
     if (document.body) addControlBar();

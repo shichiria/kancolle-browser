@@ -95,9 +95,6 @@ export function BattleTab({
                 <span className="br-in-progress">出撃中</span>
               )}
               <span className="br-fleet">第{record.fleet_id}艦隊</span>
-              <span className="br-ships">
-                {record.ships.map((s) => s.name).join(", ")}
-              </span>
               <span className="br-ranks">
                 {record.nodes
                   .filter((n) => n.battle?.rank)
@@ -105,11 +102,14 @@ export function BattleTab({
                     <span
                       key={i}
                       className="br-rank-badge"
-                      style={{ color: RANK_COLORS[n.battle!.rank] ?? "#888" }}
+                      style={{ color: RANK_COLORS[n.battle!.rank] ?? "#9097a8" }}
                     >
                       {n.battle!.rank}
                     </span>
                   ))}
+              </span>
+              <span className="br-ships">
+                {record.ships.map((s) => s.name).join(", ")}
               </span>
               <span className="br-drops">
                 {record.nodes

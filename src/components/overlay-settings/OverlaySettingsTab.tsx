@@ -1,5 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { useEffect, useState } from "react";
+import { EVENTS } from "../../constants";
 import "./OverlaySettingsTab.css";
 
 type OverlaySettingKey =
@@ -24,7 +26,7 @@ interface SettingDefinition {
 const SETTING_DEFINITIONS: SettingDefinition[] = [
   {
     key: "equipmentBonus",
-    label: "装備ボーナス ★",
+    label: "装備★",
     description: "通常スロットの装備選択に金色★を表示。追加補正の合計が同種の装備可能な所持品の最高値の80%以上なら大★、その他のプラス補正は小★です。基礎性能・戦闘の最適解ではありません。akashi-listの対応表を優先し、未対応表は従来のkc-web参照値を使用します。Windows・ローカル参照データが必要です（補強増設の選択は未対応）。",
     getCommand: "get_equipment_bonus_enabled",
     setCommand: "set_equipment_bonus_enabled",
@@ -32,7 +34,7 @@ const SETTING_DEFINITIONS: SettingDefinition[] = [
   {
     key: "minimap",
     label: "ミニマップ",
-    description: "出撃中のマップと現在位置をゲーム画面に表示します。",
+    description: "出撃中の海域図・通った道・現在位置を表示します。位置と大きさは、ゲーム上部のバーの「重ね表示」→「ミニマップを動かす」を押すとドラッグで変えられます。",
     getCommand: "get_minimap_enabled",
     setCommand: "set_minimap_enabled",
   },
@@ -59,15 +61,15 @@ const SETTING_DEFINITIONS: SettingDefinition[] = [
   },
   {
     key: "supportTimer",
-    label: "泊地修理・給糧タイマー",
-    description: "明石・朝日・野埼の効果発動までの時間を編成画面に表示します。",
+    label: "修理タイマー",
+    description: "明石・朝日の泊地修理と、野埼の給糧の効果が出るまでの時間を編成画面に表示します。",
     getCommand: "get_support_timer_enabled",
     setCommand: "set_support_timer_enabled",
   },
   {
     key: "taihaAlert",
-    label: "大破進撃警告",
-    description: "ダメコンなしの大破艦がいる状態で進撃したときに警告します。",
+    label: "大破警告",
+    description: "ダメコンなしの大破艦がいると、戦闘が終わった時点で画面上部に艦名を出し、進撃したときに画面全体で警告します。",
     getCommand: "get_taiha_alert_enabled",
     setCommand: "set_taiha_alert_enabled",
   },
@@ -80,22 +82,26 @@ export function OverlaySettingsTab() {
 
   useEffect(() => {
     let cancelled = false;
-    Promise.all(
-      SETTING_DEFINITIONS.map(async ({ key, getCommand }) => {
-        const enabled = await invoke<boolean>(getCommand);
-        return [key, enabled] as const;
-      }),
-    )
-      .then((entries) => {
-        if (!cancelled) {
-          setSettings(Object.fromEntries(entries) as OverlaySettings);
-        }
-      })
-      .catch((reason) => {
-        if (!cancelled) setError(`設定を読み込めませんでした: ${String(reason)}`);
-      });
+    const load = (): void => {
+      Promise.all(
+        SETTING_DEFINITIONS.map(async ({ key, getCommand }) => {
+          const enabled = await invoke<boolean>(getCommand);
+          return [key, enabled] as const;
+        }),
+      )
+        .then((entries) => {
+          if (!cancelled) setSettings(Object.fromEntries(entries) as OverlaySettings);
+        })
+        .catch((reason) => {
+          if (!cancelled) setError(`設定を読み込めませんでした: ${String(reason)}`);
+        });
+    };
+    load();
+    // The same switches are on the bar above the game.
+    const unlisten = listen(EVENTS.OVERLAY_SETTINGS_CHANGED, load);
     return () => {
       cancelled = true;
+      unlisten.then((stop) => stop());
     };
   }, []);
 
@@ -118,8 +124,8 @@ export function OverlaySettingsTab() {
   return (
     <div className="overlay-settings-tab">
       <div className="overlay-settings-header">
-        <h2>オーバーレイ設定</h2>
-        <p>ゲーム画面に重ねて表示する情報を選択します。変更はすぐに反映されます。</p>
+        <h2>重ね表示</h2>
+        <p>ゲーム画面に重ねて表示する情報を選択します。変更はすぐに反映されます。ゲーム上部のバーの「重ね表示」からも切り替えられます。</p>
       </div>
 
       {error && <div className="overlay-settings-error">{error}</div>}

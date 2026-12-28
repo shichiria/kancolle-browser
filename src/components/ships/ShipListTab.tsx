@@ -2,6 +2,9 @@ import { useState, useEffect, useMemo } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { condColor } from "../../utils/color";
 import { STORAGE_KEYS } from "../../constants";
+import { matchesName } from "../../utils/text";
+import { expandSelection, groupTypes, isGroupActive, toggleGroup } from "../../utils/typeGroups";
+import { NameSearch } from "../common";
 import "../common/ListTable.css";
 import "./ShipListTab.css";
 import type { ShipListItem, ShipListResponse, ShipSortKey } from "../../types";
@@ -19,10 +22,11 @@ const sallyColor = (area: number) =>
 
 export function ShipListTab({ portDataVersion }: { portDataVersion: number }) {
   const [data, setData] = useState<ShipListResponse | null>(null);
-  const [stypeFilters, setStypeFilters] = useState<Set<number>>(() => {
+  const [savedStypeFilters, setStypeFilters] = useState<Set<number>>(() => {
     const saved = localStorage.getItem(STORAGE_KEYS.SHIP_STYPE_FILTERS);
     return saved ? new Set(JSON.parse(saved) as number[]) : new Set();
   });
+  const [query, setQuery] = useState("");
   const [sallyFilters, setSallyFilters] = useState<Set<number>>(new Set());
   const [sortKey, setSortKey] = useState<ShipSortKey>("lv");
   const [sortAsc, setSortAsc] = useState(false);
@@ -34,16 +38,11 @@ export function ShipListTab({ portDataVersion }: { portDataVersion: number }) {
   }, [portDataVersion]);
 
   // Build stype list from actual ship data (only types that exist)
-  const stypes = useMemo(() => {
-    if (!data) return [];
-    const typeMap = new Map<number, string>();
-    for (const ship of data.ships) {
-      if (!typeMap.has(ship.stype)) {
-        typeMap.set(ship.stype, ship.stype_name);
-      }
-    }
-    return Array.from(typeMap.entries()).sort((a, b) => a[0] - b[0]);
-  }, [data]);
+  const stypes = useMemo(
+    () => groupTypes((data?.ships ?? []).map((ship) => [ship.stype, ship.stype_name] as const)),
+    [data],
+  );
+  const stypeFilters = useMemo(() => expandSelection(savedStypeFilters, stypes), [savedStypeFilters, stypes]);
 
   // 札 present in the data (events only). Empty outside events → filter row hidden.
   const sallyAreas = useMemo(() => {
@@ -67,14 +66,10 @@ export function ShipListTab({ portDataVersion }: { portDataVersion: number }) {
   const sortIndicator = (key: ShipSortKey) =>
     sortKey === key ? (sortAsc ? " ▲" : " ▼") : "";
 
-  const toggleStype = (stypeId: number) => {
-    setStypeFilters((prev) => {
-      const next = new Set(prev);
-      if (next.has(stypeId)) next.delete(stypeId);
-      else next.add(stypeId);
-      localStorage.setItem(STORAGE_KEYS.SHIP_STYPE_FILTERS, JSON.stringify([...next]));
-      return next;
-    });
+  const toggleStype = (ids: number[]) => {
+    const next = toggleGroup(stypeFilters, ids);
+    setStypeFilters(next);
+    localStorage.setItem(STORAGE_KEYS.SHIP_STYPE_FILTERS, JSON.stringify([...next]));
   };
 
   const clearStypeFilters = () => {
@@ -94,6 +89,7 @@ export function ShipListTab({ portDataVersion }: { portDataVersion: number }) {
   const displayShips = useMemo(() => {
     if (!data) return [];
     let ships = data.ships;
+    ships = ships.filter((s) => matchesName(s.name, query));
     if (stypeFilters.size > 0) {
       ships = ships.filter((s) => stypeFilters.has(s.stype));
     }
@@ -127,7 +123,7 @@ export function ShipListTab({ portDataVersion }: { portDataVersion: number }) {
       }
       return sortAsc ? cmp : -cmp;
     });
-  }, [data, stypeFilters, sallyFilters, sortKey, sortAsc]);
+  }, [data, query, stypeFilters, sallyFilters, sortKey, sortAsc]);
 
   if (!data) {
     return (
@@ -148,8 +144,9 @@ export function ShipListTab({ portDataVersion }: { portDataVersion: number }) {
   return (
     <div className="ship-list-tab">
       <div className="list-header">
+        <NameSearch value={query} onChange={setQuery} placeholder="艦名で探す" />
         <span className="list-count">
-          {stypeFilters.size > 0 || sallyFilters.size > 0
+          {displayShips.length < data.ships.length
             ? `${displayShips.length}/${data.ships.length}隻`
             : `${data.ships.length}隻`}
         </span>
@@ -187,11 +184,11 @@ export function ShipListTab({ portDataVersion }: { portDataVersion: number }) {
         </div>
       )}
       <div className="list-filters">
-        {stypes.map(([id, name]) => (
+        {stypes.map(({ name, ids }) => (
           <button
-            key={id}
-            className={`list-filter-btn ${stypeFilters.size === 0 || stypeFilters.has(id) ? "active" : ""}`}
-            onClick={() => toggleStype(id)}
+            key={name}
+            className={`list-filter-btn ${isGroupActive(stypeFilters, ids) ? "active" : ""}`}
+            onClick={() => toggleStype(ids)}
           >
             {name}
           </button>

@@ -28,9 +28,9 @@ html, body {
   gap: 1px;
 }
 .battle-info-label {
-  font-size: 9px;
-  color: #78909c;
-  letter-spacing: 0.5px;
+  font-size: 11px;
+  line-height: 1.2;
+  color: #a7bbc6;
 }
 .battle-info-value {
   font-size: 14px;
@@ -54,7 +54,7 @@ html, body {
   line-height: 1.1;
 }
 .battle-info-lbas-tag {
-  font-size: 9px;
+  font-size: 10px;
   color: #b0bec5;
   background: rgba(255, 255, 255, 0.05);
   border: 1px solid #34557a;
@@ -67,10 +67,22 @@ html, body {
   text-shadow: 0 0 4px currentColor;
   white-space: nowrap;
 }
+#battle-info-body { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+#taiha {
+  padding: 5px 14px;
+  border: 2px solid #ff8a80;
+  border-radius: 6px;
+  background: rgba(183, 28, 28, 0.96);
+  color: #fff;
+  font-size: 20px;
+  font-weight: bold;
+  line-height: 1.3;
+}
+#taiha:empty { display: none; }
 </style>
 </head>
 <body>
-<div id="battle-info-root"></div>
+<div id="battle-info-body"><div id="battle-info-root"></div><div id="taiha"></div></div>
 <script>
 (function() {
   var root = document.getElementById('battle-info-root');
@@ -110,6 +122,11 @@ html, body {
     }
     html += '</div>';
     root.innerHTML = html;
+  };
+
+  window.setTaiha = function(ships) {
+    document.getElementById('taiha').textContent =
+      ships.length ? '\u26A0 大破 ' + ships.join('・') : '';
   };
 
   window.hideBattleInfo = function() {

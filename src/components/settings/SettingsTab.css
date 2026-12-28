@@ -102,7 +102,7 @@
 
 .screenshot-settings-hint {
   padding-left: 84px;
-  color: #777;
+  color: #9097a8;
   font-size: 10px;
   line-height: 1.5;
 }
@@ -168,7 +168,7 @@
 
 .options-clear-desc {
   font-size: 10px;
-  color: #666;
+  color: #9097a8;
   flex: 1;
 }
 
@@ -215,7 +215,7 @@
 
 .drive-sync-desc {
   font-size: 11px;
-  color: #888;
+  color: #9097a8;
   line-height: 1.5;
 }
 
@@ -270,7 +270,7 @@
 }
 
 .drive-sync-status-label {
-  color: #888;
+  color: #9097a8;
   min-width: 60px;
 }
 
