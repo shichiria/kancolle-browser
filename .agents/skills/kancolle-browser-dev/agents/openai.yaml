@@ -1,0 +1,4 @@
+interface:
+  display_name: "KanColle Browser Dev"
+  short_description: "Start KanColle Browser in Tauri dev mode"
+  default_prompt: "Use $kancolle-browser-dev to start KanColle Browser in dev mode."

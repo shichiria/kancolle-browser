@@ -7,6 +7,8 @@
 <button id="bonusTemplates">装備ボーナス認識テンプレート生成</button>
 <button id="bonusControls">装備UI参照のみ更新</button>
 <button id="bonusCases">装備一覧の回帰画像を採取</button>
+<button id="remodelTemplates">改装対象艦の参照を更新</button>
+<button id="remodelCases">改装対象艦の回帰画像を採取</button>
 <label>検証用装備ID <input id="equipmentPageId" type="number" min="1" value="298" style="width:65px"></label><button id="equipmentPage">該当ページを表示</button>
 <div id="scenes"></div><span id="status">GAME START後に画面を選択できます。</span></header>
 <div id="viewport"><iframe id="game" sandbox="allow-scripts allow-same-origin" src="/kcs2/index.php?api_token=offline-test&api_root=/kcsapi"></iframe></div><pre id="result"></pre>
@@ -55,6 +57,16 @@ if(location.hash==='#bonus-templates') {
   const ready=setInterval(()=>{if(frame.contentWindow.__offlineClient?.require && frame.contentWindow.PIXI?.utils?.TextureCache?.common_main_0){clearInterval(ready);document.querySelector('#bonusTemplates').click();}},250);
 }
 const save=async()=>{const snapshot=frame.contentWindow.offlineInspect();const response=await fetch('/__offline/capture',{method:'POST',body:JSON.stringify(snapshot)});if(!response.ok)throw Error('保存失敗');document.querySelector('#result').textContent=JSON.stringify(await response.json());return snapshot;};
+for(const [id,call,label] of [['remodelTemplates','buildRemodelTargetTemplates','改装対象艦の参照を更新中…'],['remodelCases','captureRemodelTargetCases','改装対象艦の画像を採取中…']]) {
+  document.querySelector('#'+id).onclick=async()=>{
+    try {
+      const script=frame.contentDocument.createElement('script');script.src='/__offline/equipment-bonus-templates.js';
+      await new Promise((resolve,reject)=>{script.onload=resolve;script.onerror=reject;frame.contentDocument.head.append(script);});
+      status.textContent=label;
+      status.textContent=JSON.stringify(await frame.contentWindow[call]());
+    }catch(e){status.textContent=e.message;document.querySelector('#result').textContent=e.stack;}
+  };
+}
 document.querySelector('#capture').onclick=()=>save().catch(e=>status.textContent=e.message);
 document.querySelector('#selectorTemplates').onclick=async()=>{try{const script=frame.contentDocument.createElement('script');script.src='/__offline/selector-templates.js';await new Promise((resolve,reject)=>{script.onload=resolve;script.onerror=reject;frame.contentDocument.head.append(script);});status.textContent=JSON.stringify(await frame.contentWindow.buildSelectorTemplates());}catch(e){status.textContent=e.message;document.querySelector('#result').textContent=e.stack;}};
 for(const [id,name] of [[0,'母港'],[11,'編成'],[12,'補給'],[13,'改装'],[14,'入渠'],[15,'工廠'],[21,'戦績'],[23,'図鑑'],[24,'アイテム'],[25,'模様替え'],[26,'任務'],[31,'改修工廠']]) {

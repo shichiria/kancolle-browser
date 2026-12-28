@@ -177,3 +177,104 @@ window.captureEquipmentSelectorCases=async function() {
   } finally {Object.assign(task._memory,saved);task._sourceSlotItems=source;view.update(source,saved);}
   return {frames:count};
 };
+
+// ---- Remodel target ship: which entry of the left ship list is selected ----
+// Offline test harness only. Uses the original RemodelScene's own ship-select
+// view; nothing here runs in, or is sent to, the live game.
+function offlineRemodelSelectView() {
+  if(location.hostname!=='127.0.0.1')throw Error('Offline only');
+  const app=window.__offlineApp(),scene=app.view.getNowScene(),view=scene?._selectShipView;
+  if(!view?._deckSelectView || scene._taskChoiceSlotItem?._slotitemlist?.parent)throw Error('改装画面を開き、装備選択は閉じてください');
+  return {app,scene,view};
+}
+function offlineSettle(ms){return new Promise(resolve=>setTimeout(resolve,ms));}
+async function offlineRestoreRemodelSelection(view,saved) {
+  if(saved.deck===null){view._onClickOtherTab();if(saved.page)view._onClickMiniPager(saved.page);view._onClickOtherListItem(saved.ship);}
+  else{view._onClickDeckTab(saved.deck);const index=window.__offlineApp().model.deck.get(saved.deck).isInDeck(saved.ship);if(index>=0)view._onClickShipSlot(index,saved.ship);}
+  await offlineSettle(300);
+}
+
+// Adds the `remodel-tab` (1-4 fleet, 5 other) and `remodel-focus` (row 0-5)
+// groups to the installed pack. Each component is rendered alone, so a sample
+// is only taken where that component is fully opaque on the real screen.
+window.buildRemodelTargetTemplates=async function() {
+  const {app,view}=offlineRemodelSelectView(),renderer=app.settings.renderer;
+  const saved={deck:view._deck_id,page:view._pageIndex,ship:view._mem_ship_id};
+  const target=PIXI.RenderTexture.create(1200,720),templates=[];
+  const alone=object=>{renderer.render(object,target,true,object.parent.worldTransform.clone());return renderer.plugins.extract.pixels(target);};
+  const screen=()=>{renderer.render(app.view,target,true);return renderer.plugins.extract.pixels(target);};
+  // Opaque pixels of `object` inside `rect` that the real screen shows
+  // unchanged in every one of `screens` (nothing is drawn over them).
+  function visible(object,rect,screens) {
+    const p=alone(object),samples=[];
+    for(let y=rect[1];y<rect[1]+rect[3];y++)for(let x=rect[0]+(y%2);x<rect[0]+rect[2];x+=2){
+      const i=(y*1200+x)*4;
+      if(p[i+3]>=250&&screens.every(q=>Math.abs(q[i]-p[i])+Math.abs(q[i+1]-p[i+1])+Math.abs(q[i+2]-p[i+2])<=3))samples.push([x,y,p[i],p[i+1],p[i+2]]);
+    }
+    return samples;
+  }
+  function add(group,value,samples) {
+    if(samples.length<200)throw Error('Insufficient samples '+group+' '+value+': '+samples.length);
+    templates.push({group,value,samples});
+  }
+  try {
+    const decks=app.model.deck.num,tabs=[204,159,214,30];
+    if(decks!==4)throw Error('艦隊タブの参照は4艦隊開放済みのデータで生成してください');
+    for(let deck=1;deck<=decks;deck++){view._onClickDeckTab(deck);await offlineSettle(300);add('remodel-tab',deck,visible(view._deckSelectView,tabs,[screen()]));}
+    view._onClickOtherTab();await offlineSettle(300);add('remodel-tab',5,visible(view._deckSelectView,tabs,[screen()]));
+    // The selection frame: the list's divider lines and the crane are drawn
+    // over parts of it, and the banner under it changes with the ship. Keep
+    // the pixels that survive on two fleets, each looked at twice.
+    const frame=view._deckCraneFrame,kept=new Map();
+    for(const deck of [1,2]) {
+      view._onClickDeckTab(deck);const fleet=app.model.deck.get(deck);
+      if(fleet.getCount()<6)throw Error('選択枠の参照は6隻編成の第1・第2艦隊で生成してください');
+      for(const row of [1,2,3,4,5,0]) {
+        view._onClickShipSlot(row,fleet.getShipMemID(row));await offlineSettle(900);
+        const first=screen();await offlineSettle(400);
+        const samples=visible(frame.focus_card,[201,219+81*row,249,69],[first,screen()]);
+        const key=([x,y])=>y*1200+x,seen=kept.get(row);
+        if(!seen)kept.set(row,new Map(samples.map(s=>[key(s),s])));
+        else kept.set(row,new Map(samples.filter(s=>seen.has(key(s))).map(s=>[key(s),s])));
+      }
+    }
+    for(let row=0;row<6;row++)add('remodel-focus',row,[...kept.get(row).values()]);
+  } finally {await offlineRestoreRemodelSelection(view,saved);target.destroy(true);}
+  const data=await (await fetch('/__offline/equipment-bonus-templates.json')).json();
+  const pack={...data,templates:[...data.templates.filter(t=>!t.group.startsWith('remodel-')),...templates]};
+  const response=await fetch('/__offline/equipment-bonus-templates',{method:'POST',body:JSON.stringify(pack)});
+  if(!response.ok)throw Error(await response.text());
+  return {...await response.json(),remodel:templates.length};
+};
+
+// Saves real RemodelScene frames with the client's own answer (`_mem_ship_id`).
+// Selecting a ship in this list is local UI state; no request is made.
+window.captureRemodelTargetCases=async function() {
+  const {app,view}=offlineRemodelSelectView(),renderer=app.settings.renderer;
+  const saved={deck:view._deck_id,page:view._pageIndex,ship:view._mem_ship_id};
+  let count=0;
+  async function capture(rowClick) {
+    await offlineSettle(700); // crane travel
+    const target=PIXI.RenderTexture.create(1200,720);renderer.render(app.view,target,true);
+    const png=renderer.plugins.extract.base64(target);target.destroy(true);
+    const other=view._deck_id===null,page=view._pageIndex;
+    const truth={deck:view._deck_id,origin:view._shipInDeckOrigin,page:other?page:null,ship:view._mem_ship_id,rowClick,
+      otherCount:view._otherShips.length,pageShips:other?view._otherShips.slice(page*10,page*10+10).map(s=>s.memID):[]};
+    const response=await fetch('/__offline/capture',{method:'POST',body:JSON.stringify({schemaVersion:2,scene:'RemodelScene',remodelFrame:{png,truth}})});
+    if(!response.ok)throw Error(await response.text());count++;
+  }
+  try {
+    for(let deck=1;deck<=app.model.deck.num;deck++) {
+      view._onClickDeckTab(deck);const fleet=app.model.deck.get(deck);
+      for(let row=0;row<Math.min(fleet.getCount(),6);row++){view._onClickShipSlot(row,fleet.getShipMemID(row));await capture(null);}
+    }
+    view._onClickOtherTab();await capture(null);
+    const pages=Math.ceil(view._otherShips.length/10);
+    for(const page of [...new Set([1,2,Math.floor(pages/2),pages-2,pages-1])].filter(p=>p>0&&p<pages)) {
+      view._onClickMiniPager(page);await capture(null);
+      const row=Math.min(3+page%5,view._otherShips.length-page*10-1);
+      view._onClickOtherListItem(view._otherShips[page*10+row].memID);await capture(row);
+    }
+  } finally {await offlineRestoreRemodelSelection(view,saved);}
+  return {frames:count};
+};
