@@ -172,6 +172,11 @@ impl SenkaTracker {
         Self { data, path }
     }
 
+    /// Reload data downloaded by the Drive sync engine.
+    pub fn reload(&mut self) {
+        self.data = load_senka_data(&self.path);
+    }
+
     /// Monthly HQ experience gain (absolute diff from month_start_exp)
     fn monthly_exp_gain(&self) -> i64 {
         match (self.data.month_start_exp, self.data.last_exp) {

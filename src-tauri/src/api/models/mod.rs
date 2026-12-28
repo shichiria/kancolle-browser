@@ -26,6 +26,7 @@ use crate::sortie_quest::SortieQuestDef;
 pub struct MasterShipInfo {
     pub name: String,
     pub stype: i32,
+    pub sort_id: i32,
 }
 
 /// Information about an expedition/mission from master data
@@ -53,15 +54,17 @@ pub struct MasterSlotItemInfo {
 }
 
 /// Information about a player's ship instance
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct ShipInfo {
     pub ship_id: i32,
     pub name: String,
     pub stype: i32,
+    pub sort_id: i32,
     pub lv: i32,
     pub hp: i32,
     pub maxhp: i32,
     pub cond: i32,
+    pub ndock_time: i64,
     pub fuel: i32,
     pub bull: i32,
     /// Stats: [current_with_equip, base]. Index 0 = equipped value.
@@ -78,6 +81,8 @@ pub struct ShipInfo {
     pub slot: Vec<i32>,
     /// Reinforcement expansion slot ID (-1 = no slot, 0 = empty slot, >0 = equipped)
     pub slot_ex: i32,
+    /// Number of usable normal slots; `slot` always has five entries.
+    pub slot_num: i32,
     /// Speed: 5=低速, 10=高速, 15=高速+, 20=最速
     pub soku: i32,
     /// 出撃札 (`api_sally_area`): 0 = 札なし, N = 札N。
@@ -180,6 +185,8 @@ pub struct GameStateInner {
     pub master: MasterData,
     /// Player homeport data (ships, equipment, fleets)
     pub profile: UserProfile,
+    /// Authoritative, passively observed equipment-picker inventory.
+    pub equipment_inventory: crate::equipment_selector::Inventory,
     /// Sortie session state (battle logger, port summary cache)
     pub sortie: SortieState,
     /// Player activity history (quests, improvements, progress)

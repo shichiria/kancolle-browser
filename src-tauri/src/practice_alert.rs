@@ -5,7 +5,6 @@ use tauri::Manager;
 use crate::AppState;
 
 const JST_OFFSET_SECONDS: i32 = 9 * 60 * 60;
-const CHECK_INTERVAL_SECONDS: u64 = 15;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct AlertStatus {
@@ -38,33 +37,16 @@ fn alert_status(now_ms: i64, last_exercise_at_ms: i64) -> Option<AlertStatus> {
     })
 }
 
-fn refresh(app: &tauri::AppHandle) {
+/// Minutes left to practise before the opponents refresh, if practice has not
+/// been done in the current slot.
+pub(crate) fn minutes_remaining(app: &tauri::AppHandle) -> Option<i64> {
     let last_exercise_at_ms = app
         .state::<AppState>()
         .overlay
         .last_exercise_at_ms
         .load(Ordering::Relaxed);
-    match alert_status(Utc::now().timestamp_millis(), last_exercise_at_ms) {
-        Some(status) => {
-            if let Err(error) =
-                crate::overlay::show_exercise_notification(app, status.minutes_remaining)
-            {
-                log::debug!("Exercise alert is not ready: {error}");
-            }
-        }
-        None => crate::overlay::hide_exercise_notification(app),
-    }
-}
-
-pub(crate) fn start(app: tauri::AppHandle) {
-    tauri::async_runtime::spawn(async move {
-        let mut interval =
-            tokio::time::interval(tokio::time::Duration::from_secs(CHECK_INTERVAL_SECONDS));
-        loop {
-            interval.tick().await;
-            refresh(&app);
-        }
-    });
+    alert_status(Utc::now().timestamp_millis(), last_exercise_at_ms)
+        .map(|status| status.minutes_remaining)
 }
 
 pub(crate) fn record_exercise(app: &tauri::AppHandle) {
@@ -78,7 +60,6 @@ pub(crate) fn record_exercise(app: &tauri::AppHandle) {
     {
         log::warn!("Failed to persist last exercise time: {error}");
     }
-    crate::overlay::hide_exercise_notification(app);
 }
 
 #[cfg(test)]

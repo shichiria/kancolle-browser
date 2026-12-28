@@ -1,0 +1,371 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+*, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+html, body {
+  width: 100%; height: 100%;
+  background: transparent;
+  overflow: hidden;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  user-select: none;
+  -webkit-user-select: none;
+}
+#minimap-root { position: fixed; inset: 0; }
+.minimap-panel {
+  position: absolute; inset: 0;
+  background: rgba(10, 25, 47, 0.94);
+  border: 1px solid #34557a;
+  border-radius: 4px;
+  overflow: hidden;
+}
+.minimap-panel > svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.minimap-status {
+  position: absolute; inset: 0;
+  display: none; align-items: center; justify-content: center;
+  color: #b0bec5; font-size: 11px;
+}
+/* A line stays dim until the fleet reaches its spot. */
+.minimap-line { filter: grayscale(100%); opacity: 0.4; }
+.minimap-line.visited { filter: none; opacity: 1; }
+.minimap-current {
+  position: absolute; left: 0; top: 0;
+  padding: 1px 6px;
+  border-radius: 0 0 4px 0;
+  background: rgba(10, 25, 47, 0.85);
+  color: #e0e0e0; font-size: 12px;
+}
+.minimap-current:empty { display: none; }
+.minimap-current b { color: #ffeb3b; font-size: 14px; }
+/* The window takes the mouse only while the player is placing it. */
+#adjust { display: none; }
+.adjusting #adjust {
+  display: block; position: fixed; inset: 0;
+  border: 2px dashed #ffca45;
+  cursor: move;
+}
+#adjust-hint {
+  position: absolute; left: 0; right: 0; bottom: 4px;
+  color: #ffca45; font-size: 14px; font-weight: bold; text-align: center;
+  text-shadow: 0 1px 2px #000;
+}
+#adjust-resize {
+  position: absolute; right: 0; bottom: 0;
+  width: 18px; height: 18px;
+  cursor: nwse-resize;
+  background: linear-gradient(135deg, transparent 50%, #ffca45 50%);
+}
+</style>
+</head>
+<body>
+<div id="minimap-root"></div>
+<div id="adjust"><div id="adjust-hint">ドラッグで移動・右下で大きさ</div><div id="adjust-resize"></div></div>
+<script>
+(function() {
+  var T = window.__TAURI_INTERNALS__;
+  var minimapRoot = document.getElementById('minimap-root');
+  var edgesData = null;
+  var currentMapDisplay = null;
+  var NODE_RADIUS_PX = 7;
+
+  // Load edges data
+  fetch('edges.json').then(function(r) { return r.json(); }).then(function(d) {
+    edgesData = d;
+  }).catch(function() {});
+
+  // Node colors by event_kind (matching battle details)
+  var CELL_COLORS = {
+    0: '#4caf50',  // start - green
+    2: '#ffc107',  // resource - yellow
+    3: '#9c27b0',  // maelstrom - purple
+    4: '#f44336',  // battle - red
+    5: '#d32f2f',  // boss - dark red
+    6: '#78909c',  // nothing - grey
+    7: '#29b6f6',  // aerial - light blue
+    8: '#ff7043',  // air raid - orange
+    9: '#8d6e63',  // landing - brown
+    10: '#26a69a'  // anchorage - teal
+  };
+
+  function getNodeColor(node) {
+    return CELL_COLORS[node.event_kind] || '#78909c';
+  }
+
+  function getNodeLabel(mapDisplay, edgeId) {
+    if (!edgesData) return null;
+    var key = 'World ' + mapDisplay;
+    var mapEdges = edgesData[key];
+    if (!mapEdges) return null;
+    var edge = mapEdges[String(edgeId)];
+    if (!edge || edge.length < 2) return null;
+    return edge[1];
+  }
+
+  // --- Minimap ---------------------------------------------------------
+  // The backend returns the layout and the whole sprite sheet once per map
+  // (`get_map_layout`). The sheet is cropped with nested SVG viewBoxes and the
+  // static map is built once; later updates touch only the visited state.
+  var MAP_W = 1200, MAP_H = 720;
+  // The game caches the map files a few seconds after the sortie starts,
+  // later than the first update, so keep asking until they are there.
+  var LOAD_ATTEMPTS = 120, LOAD_INTERVAL_MS = 500;
+  var loadToken = 0;
+  var loading = false;
+  var mapLayout = null;
+  var lastNodes = [];
+
+  function esc(text) {
+    return String(text).replace(/[&<>"']/g, function(c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+
+  // Called from Rust via eval
+  window.updateMinimap = function(mapDisplay, nodes) {
+    lastNodes = nodes || [];
+    if (mapDisplay !== currentMapDisplay) {
+      currentMapDisplay = mapDisplay;
+      mapLayout = null;
+      buildPanel();
+      startLoading(mapDisplay);
+    } else if ((!mapLayout || !mapLayout.ready) && !loading) {
+      startLoading(mapDisplay);
+    }
+    renderNodes();
+  };
+
+  window.hideMinimap = function() {
+    loadToken++;
+    loading = false;
+    minimapRoot.innerHTML = '';
+    currentMapDisplay = null;
+    mapLayout = null;
+    lastNodes = [];
+    if (document.body.classList.contains('adjusting')) buildSample();
+  };
+
+  // While adjusting outside a sortie there is no map: show the panel's extent.
+  function buildSample() {
+    buildPanel();
+    setStatus('ここにミニマップが出ます');
+  }
+
+  window.setMinimapAdjusting = function(on) {
+    document.body.classList.toggle('adjusting', on);
+    if (currentMapDisplay) return;
+    if (on) buildSample();
+    else minimapRoot.innerHTML = '';
+  };
+
+  function startLoading(mapDisplay) {
+    var token = ++loadToken;
+    loading = true;
+    setStatus('マップデータ取得中…');
+
+    function finish(layout) {
+      loading = false;
+      mapLayout = layout && (layout.ready || layout.spots.length) ? layout : null;
+      if (mapLayout) {
+        setStatus('');
+        renderStatic();
+        renderNodes();
+      } else {
+        setStatus('マップデータ未取得');
+      }
+    }
+
+    function attempt(n) {
+      if (!T) { finish(null); return; }
+      T.invoke('get_map_layout', { mapDisplay: mapDisplay }).then(function(layout) {
+        if (token !== loadToken) return;
+        if (layout.ready || n + 1 >= LOAD_ATTEMPTS) { finish(layout); return; }
+        if (layout.spots.length && !mapLayout) {
+          // The cells are known before the sheet is: show them meanwhile.
+          mapLayout = layout;
+          setStatus('');
+          renderStatic();
+          renderNodes();
+        }
+        setTimeout(function() { if (token === loadToken) attempt(n + 1); }, LOAD_INTERVAL_MS);
+      }).catch(function() {
+        if (token === loadToken) finish(null);
+      });
+    }
+    attempt(0);
+  }
+
+  function buildPanel() {
+    minimapRoot.innerHTML =
+      '<div class="minimap-panel">'
+      + '<svg id="minimap-svg" viewBox="0 0 ' + MAP_W + ' ' + MAP_H + '"><g id="minimap-static"></g></svg>'
+      // The pulsing ring lives in its own SVG so its animation does not
+      // repaint the filtered sheet crops below it.
+      + '<svg viewBox="0 0 ' + MAP_W + ' ' + MAP_H + '"><g id="minimap-nodes"></g></svg>'
+      + '<div id="minimap-status" class="minimap-status"></div>'
+      + '<div class="minimap-current" id="minimap-current"></div>'
+      + '</div>';
+  }
+
+  function setStatus(text) {
+    var status = document.getElementById('minimap-status');
+    if (!status) return;
+    status.textContent = text;
+    status.style.display = text ? 'flex' : 'none';
+  }
+
+  function crop(frame) {
+    return '<svg width="' + frame.w + '" height="' + frame.h + '" viewBox="'
+      + frame.x + ' ' + frame.y + ' ' + frame.w + ' ' + frame.h + '"><use href="#minimap-sheet"/></svg>';
+  }
+
+  // Same placement as the game client: lines turn about their top-left
+  // corner, route sprites about their centre.
+  function spriteTransform(sprite) {
+    var move = 'translate(' + sprite.x + ' ' + sprite.y + ')';
+    if (!sprite.r) return move;
+    return sprite.pivot === 'center'
+      ? move + ' rotate(' + sprite.r + ' ' + (sprite.frame.w / 2) + ' ' + (sprite.frame.h / 2) + ')'
+      : move + ' rotate(' + sprite.r + ')';
+  }
+
+  function renderStatic() {
+    var layer = document.getElementById('minimap-static');
+    if (!layer || !mapLayout) return;
+    var html = '';
+    if (mapLayout.ready) {
+      html += '<defs><image id="minimap-sheet" href="' + mapLayout.sheet + '" width="'
+        + mapLayout.sheet_w + '" height="' + mapLayout.sheet_h + '"/></defs>';
+      for (var i = 0; i < mapLayout.layers.length; i++) {
+        var frame = mapLayout.layers[i];
+        html += '<g transform="scale(' + (MAP_W / frame.w) + ' ' + (MAP_H / frame.h) + ')">' + crop(frame) + '</g>';
+      }
+      for (var j = 0; j < mapLayout.sprites.length; j++) {
+        var sprite = mapLayout.sprites[j];
+        html += '<g transform="' + spriteTransform(sprite) + '"'
+          + (sprite.is_line ? ' class="minimap-line" data-spot="' + sprite.spot_no + '"' : '')
+          + '>' + crop(sprite.frame) + '</g>';
+      }
+    } else {
+      // Sheet not cached: join the spots with plain lines.
+      for (var k = 0; k < mapLayout.spots.length; k++) {
+        var spot = mapLayout.spots[k];
+        if (!spot.line_start) continue;
+        html += '<line x1="' + spot.line_start[0] + '" y1="' + spot.line_start[1] + '" x2="' + spot.x + '" y2="' + spot.y
+          + '" stroke="rgba(64,192,216,0.5)" stroke-width="3" stroke-dasharray="8 6"/>';
+      }
+    }
+    layer.innerHTML = html;
+  }
+
+  function renderNodes() {
+    var group = document.getElementById('minimap-nodes');
+    var current = document.getElementById('minimap-current');
+    if (!group || !current) return;
+    renderCurrent(current);
+    if (!mapLayout) { group.innerHTML = ''; return; }
+
+    var nodes = lastNodes;
+    var visited = {};
+    for (var i = 0; i < nodes.length; i++) visited[nodes[i].cell_no] = true;
+
+    var lines = document.querySelectorAll('#minimap-static .minimap-line');
+    for (var l = 0; l < lines.length; l++) {
+      lines[l].classList.toggle('visited', !!visited[lines[l].getAttribute('data-spot')]);
+    }
+
+    var spotMap = {};
+    for (var s = 0; s < mapLayout.spots.length; s++) spotMap[mapLayout.spots[s].no] = mapLayout.spots[s];
+
+    // Canvas units per screen pixel: keep the labels readable at any size.
+    var unit = MAP_W / (document.documentElement.clientWidth || 260);
+    var html = '';
+    for (var n = 0; n < nodes.length; n++) {
+      var node = nodes[n];
+      var spot = spotMap[node.cell_no];
+      if (!spot) continue;
+      var label = getNodeLabel(currentMapDisplay, node.cell_no) || String(node.cell_no);
+      var isBoss = node.event_id === 5 || node.event_kind === 5;
+      var r = Math.max(isBoss ? 18 : 14, NODE_RADIUS_PX * unit);
+      var fontSize = r * (label.length > 2 ? 0.75 : 1.2);
+      html += '<g><circle cx="' + spot.x + '" cy="' + spot.y + '" r="' + r + '" fill="' + getNodeColor(node) + '" stroke="#fff" stroke-width="' + unit + '" />'
+        + '<text x="' + spot.x + '" y="' + spot.y + '" text-anchor="middle" dominant-baseline="central" fill="#fff" font-size="' + fontSize + '" font-weight="bold">' + esc(label) + '</text>';
+      if (n === nodes.length - 1) {
+        html += '<circle cx="' + spot.x + '" cy="' + spot.y + '" r="' + r * 1.5 + '" fill="none" stroke="#ffeb3b" stroke-width="' + 2 * unit + '">'
+          + '<animate attributeName="r" values="' + [r * 1.35, r * 1.8, r * 1.35].join(';') + '" dur="1.5s" repeatCount="indefinite" />'
+          + '<animate attributeName="opacity" values="1;0.5;1" dur="1.5s" repeatCount="indefinite" />'
+          + '</circle>';
+      }
+      html += '</g>';
+    }
+    group.innerHTML = html;
+  }
+
+  function renderCurrent(current) {
+    var last = lastNodes[lastNodes.length - 1];
+    if (!currentMapDisplay) { current.textContent = ''; return; }
+    var label = last ? getNodeLabel(currentMapDisplay, last.cell_no) || String(last.cell_no) : '';
+    var isBoss = last && (last.event_id === 5 || last.event_kind === 5);
+    current.innerHTML = esc(currentMapDisplay) + ' <b>' + esc(label) + '</b>' + (isBoss ? ' ボス' : '');
+  }
+
+  // --- Adjusting -------------------------------------------------------
+  // Follow the pointer in screen pixels: the window moves under the mouse.
+  function drag(element, onMove) {
+    element.addEventListener('pointerdown', function(e) {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      element.setPointerCapture(e.pointerId);
+      var last = { x: e.screenX, y: e.screenY };
+      var width = document.documentElement.clientWidth;
+      var pending = null;
+      var busy = false;
+      // One call at a time; movement in between is added up, not dropped.
+      function flush() {
+        if (busy || !pending || !T) return;
+        busy = true;
+        var step = pending;
+        pending = null;
+        onMove(step, width).catch(function() {}).then(function() {
+          busy = false;
+          flush();
+          if (done && !busy) T.invoke('save_minimap_layout');
+        });
+      }
+      // Save once, after the last movement has arrived.
+      var done = false;
+      function settle() {
+        done = true;
+        if (!busy && T) T.invoke('save_minimap_layout');
+      }
+      function move(ev) {
+        var dx = ev.screenX - last.x, dy = ev.screenY - last.y;
+        last = { x: ev.screenX, y: ev.screenY };
+        width += dx;
+        pending = { dx: (pending ? pending.dx : 0) + dx, dy: (pending ? pending.dy : 0) + dy };
+        flush();
+      }
+      function end() {
+        settle();
+        element.removeEventListener('pointermove', move);
+        element.removeEventListener('pointerup', end);
+        element.removeEventListener('pointercancel', end);
+      }
+      element.addEventListener('pointermove', move);
+      element.addEventListener('pointerup', end);
+      element.addEventListener('pointercancel', end);
+    });
+  }
+  drag(document.getElementById('adjust'), function(step) {
+    return T.invoke('move_minimap', step);
+  });
+  drag(document.getElementById('adjust-resize'), function(step, width) {
+    return T.invoke('resize_minimap', { w: width });
+  });
+  // The label size depends on the panel width.
+  window.addEventListener('resize', renderNodes);
+})();
+</script>
+</body>
+</html>

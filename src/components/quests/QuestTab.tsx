@@ -123,6 +123,11 @@ export function QuestTab({ sortieQuests, activeQuests, questProgress }: QuestTab
     });
   }, [sortieQuests, pinnedIds, activeApiIds, showAllOnce]);
 
+  const activeList = useMemo(
+    () => processedQuests.filter((q) => activeApiIds.has(q.id)),
+    [processedQuests, activeApiIds],
+  );
+
   const groupedByReset = useMemo(() => {
     const groups: Record<string, SortieQuestDef[]> = {};
     for (const q of processedQuests) {
@@ -240,7 +245,17 @@ export function QuestTab({ sortieQuests, activeQuests, questProgress }: QuestTab
         </div>
       </div>
 
+      <p className="quest-pin-hint">
+        チェックした任務は先頭に並び、海域別では編成条件をまとめて表示します。
+      </p>
+
       <div className="quest-list">
+        {activeList.length > 0 && (
+          <section className="quest-section">
+            <h3>遂行中</h3>
+            <div className="quest-grid">{activeList.map(renderQuestCard)}</div>
+          </section>
+        )}
         {viewMode === "category" ? (
           RESET_ORDER.map(reset => {
             const quests = groupedByReset[reset];

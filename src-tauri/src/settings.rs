@@ -9,11 +9,19 @@ pub const FORMATION_HINT_ENABLED: &str = "formation_hint_enabled";
 pub const TAIHA_ALERT_ENABLED: &str = "taiha_alert_enabled";
 pub const MINIMAP_ENABLED: &str = "minimap_enabled";
 pub const BATTLE_INFO_ENABLED: &str = "battle_info_enabled";
+pub const FLEET_COND_ENABLED: &str = "fleet_cond_enabled";
+pub const EQUIPMENT_BONUS_ENABLED: &str = "equipment_bonus_enabled";
+pub const SUPPORT_TIMER_ENABLED: &str = "support_timer_enabled";
+pub const MINIMAP_LAYOUT: &str = "minimap_layout.json";
+/// Written up to v0.5.8; read once to keep the chosen place.
 pub const MINIMAP_POSITION: &str = "minimap_position.json";
 pub const MINIMAP_SIZE: &str = "minimap_size.json";
+pub const WINDOW_LAYOUT: &str = "window_layout.json";
+pub const MANAGEMENT_TAB: &str = "management_tab.json";
 pub const SCREENSHOT_SETTINGS: &str = "screenshot_settings.json";
 pub const LAST_EXERCISE_AT_MS: &str = "last_exercise_at_ms.json";
-pub const NOZAKI_SUPPLY_TIMER: &str = "nozaki_supply_timer.json";
+pub const SUPPORT_TIMERS: &str = "support_timers.json";
+pub const LEGACY_NOZAKI_SUPPLY_TIMER: &str = "nozaki_supply_timer.json";
 
 fn local_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     app.path()
@@ -92,6 +100,8 @@ mod tests {
     fn missing_flag_uses_declared_default() {
         let missing = std::env::temp_dir().join("kancolle-settings-missing-test");
         assert!(restore_flag(&missing, FORMATION_HINT_ENABLED, true));
+        assert!(restore_flag(&missing, FLEET_COND_ENABLED, true));
+        assert!(restore_flag(&missing, SUPPORT_TIMER_ENABLED, true));
         assert!(!restore_flag(&missing, GAME_MUTED, false));
     }
 }

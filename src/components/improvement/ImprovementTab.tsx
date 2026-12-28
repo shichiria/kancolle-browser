@@ -2,6 +2,9 @@ import { useState, useEffect, useMemo } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { EVENTS, STORAGE_KEYS } from "../../constants";
+import { matchesName } from "../../utils/text";
+import { expandSelection, groupTypes, isGroupActive, toggleGroup } from "../../utils/typeGroups";
+import { NameSearch } from "../common";
 import eventEquipmentUsage from "../../data/eventEquipmentUsage.json";
 import type { ImprovementListResponse } from "../../types";
 import "./ImprovementTab.css";
@@ -17,7 +20,8 @@ export function eventEquipmentUseCount(eqId: number): number {
 
 export function ImprovementTab({ portDataVersion }: { portDataVersion: number }) {
   const [data, setData] = useState<ImprovementListResponse | null>(null);
-  const [typeFilters, setTypeFilters] = useState<Set<number>>(() => {
+  const [query, setQuery] = useState("");
+  const [savedTypeFilters, setTypeFilters] = useState<Set<number>>(() => {
     const saved = localStorage.getItem(STORAGE_KEYS.IMPROVEMENT_TYPE_FILTERS);
     return saved ? new Set(JSON.parse(saved) as number[]) : new Set();
   });
@@ -39,20 +43,15 @@ export function ImprovementTab({ portDataVersion }: { portDataVersion: number })
     };
   }, []);
 
-  const types = useMemo(() => {
-    if (!data) return [];
-    const typeMap = new Map<number, string>();
-    for (const item of data.items) {
-      if (!typeMap.has(item.eq_type)) {
-        typeMap.set(item.eq_type, item.type_name);
-      }
-    }
-    return Array.from(typeMap.entries()).sort((a, b) => a[0] - b[0]);
-  }, [data]);
+  const types = useMemo(
+    () => groupTypes((data?.items ?? []).map((item) => [item.eq_type, item.type_name] as const)),
+    [data],
+  );
+  const typeFilters = useMemo(() => expandSelection(savedTypeFilters, types), [savedTypeFilters, types]);
 
   const displayItems = useMemo(() => {
     if (!data) return [];
-    let items = data.items;
+    let items = data.items.filter((item) => matchesName(item.name, query));
 
     if (typeFilters.size > 0) {
       items = items.filter((item) => typeFilters.has(item.eq_type));
@@ -75,19 +74,15 @@ export function ImprovementTab({ portDataVersion }: { portDataVersion: number })
       // 5. Name
       return a.name.localeCompare(b.name);
     });
-  }, [data, typeFilters]);
+  }, [data, query, typeFilters]);
 
-  const toggleType = (typeId: number) => {
-    setTypeFilters((prev) => {
-      const next = new Set(prev);
-      if (next.has(typeId)) next.delete(typeId);
-      else next.add(typeId);
-      localStorage.setItem(
-        STORAGE_KEYS.IMPROVEMENT_TYPE_FILTERS,
-        JSON.stringify([...next])
-      );
-      return next;
-    });
+  const toggleType = (ids: number[]) => {
+    const next = toggleGroup(typeFilters, ids);
+    setTypeFilters(next);
+    localStorage.setItem(
+      STORAGE_KEYS.IMPROVEMENT_TYPE_FILTERS,
+      JSON.stringify([...next])
+    );
   };
 
   const clearFilters = () => {
@@ -128,8 +123,9 @@ export function ImprovementTab({ portDataVersion }: { portDataVersion: number })
         >
           ◆ イベント使用 {eventEquipmentCount}件
         </span>
+        <NameSearch value={query} onChange={setQuery} placeholder="装備名で探す" />
         <span className="improvement-count">
-          {typeFilters.size > 0
+          {displayItems.length < data.items.length
             ? `${todayCount}/${displayItems.length}件`
             : `本日 ${todayCount}/${data.items.length}件`}
         </span>
@@ -137,14 +133,13 @@ export function ImprovementTab({ portDataVersion }: { portDataVersion: number })
 
       {/* Type filter toggles */}
       <div className="improvement-filters">
-        {types.map(([typeId, typeName]) => (
+        {types.map(({ name, ids }) => (
           <button
-            key={typeId}
-            className={`imp-filter-btn ${typeFilters.size === 0 || typeFilters.has(typeId) ? "active" : ""
-              }`}
-            onClick={() => toggleType(typeId)}
+            key={name}
+            className={`imp-filter-btn ${isGroupActive(typeFilters, ids) ? "active" : ""}`}
+            onClick={() => toggleType(ids)}
           >
-            {typeName}
+            {name}
           </button>
         ))}
         {typeFilters.size > 0 && (
@@ -212,42 +207,45 @@ export function ImprovementTab({ portDataVersion }: { portDataVersion: number })
                   </span>
                 )}
               </span>
-              {item.consumed_equips.length > 0 && (
-                <span className="imp-consumed">
-                  {item.consumed_equips.map((ce) => (
-                    <span
-                      key={ce.eq_id}
-                      className={`imp-consumed-item${ce.owned === 0 ? " imp-consumed-zero" : ""}`}
-                      title={`${ce.name}\n必要数 ★0-5: ×${ce.counts[0]}  ★6-9: ×${ce.counts[1]}  更新: ×${ce.counts[2]}\n総所持数(ロック込み): ${ce.owned}`}
-                    >
-                      {ce.name} 必要×{ce.counts[0]}/{ce.counts[1]}/{ce.counts[2]}
-                      <span className={`imp-owned${ce.owned === 0 ? " imp-owned-zero" : ""}`}>
-                        (所持{ce.owned})
-                      </span>
-                    </span>
-                  ))}
-                </span>
-              )}
               {item.previously_improved && (
                 <span className="imp-history" title="改修済み">
                   ★
                 </span>
               )}
-              <span className="imp-helpers">
-                {item.today_helpers.length > 0
-                  ? item.today_helpers.map((helper) => (
-                    <span
-                      key={helper.name}
-                      className={`imp-helper${helper.level === null ? " imp-helper-missing" : ""}`}
-                      title={helper.level === null ? `${helper.name} (未所持)` : `${helper.name} Lv${helper.level}`}
-                    >
-                      {helper.name}
-                      {helper.level !== null && (
-                        <span className="imp-helper-lv">Lv{helper.level}</span>
-                      )}
-                    </span>
-                  ))
-                  : "-"}
+              {/* Who can do it today comes first; both wrap rather than hide. */}
+              <span className="imp-detail">
+                <span className="imp-helpers">
+                  {item.today_helpers.length > 0
+                    ? item.today_helpers.map((helper) => (
+                      <span
+                        key={helper.name}
+                        className={`imp-helper${helper.level === null ? " imp-helper-missing" : ""}`}
+                        title={helper.level === null ? `${helper.name} (未所持)` : `${helper.name} Lv${helper.level}`}
+                      >
+                        {helper.name}
+                        {helper.level !== null && (
+                          <span className="imp-helper-lv">Lv{helper.level}</span>
+                        )}
+                      </span>
+                    ))
+                    : "-"}
+                </span>
+                {item.consumed_equips.length > 0 && (
+                  <span className="imp-consumed">
+                    {item.consumed_equips.map((ce) => (
+                      <span
+                        key={ce.eq_id}
+                        className={`imp-consumed-item${ce.owned === 0 ? " imp-consumed-zero" : ""}`}
+                        title={`${ce.name}\n必要数 ★0-5: ×${ce.counts[0]}  ★6-9: ×${ce.counts[1]}  更新: ×${ce.counts[2]}\n総所持数(ロック込み): ${ce.owned}`}
+                      >
+                        {ce.name} 必要×{ce.counts[0]}/{ce.counts[1]}/{ce.counts[2]}
+                        <span className={`imp-owned${ce.owned === 0 ? " imp-owned-zero" : ""}`}>
+                          (所持{ce.owned})
+                        </span>
+                      </span>
+                    ))}
+                  </span>
+                )}
               </span>
             </div>
           );

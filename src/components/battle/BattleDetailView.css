@@ -46,7 +46,7 @@
 
 .battle-detail-time {
   font-size: 10px;
-  color: #666;
+  color: #9097a8;
   margin-left: auto;
   font-variant-numeric: tabular-nums;
 }
@@ -78,7 +78,7 @@
 .battle-section-title {
   font-size: 10px;
   font-weight: 600;
-  color: #888;
+  color: #9097a8;
   margin-bottom: 3px;
   text-transform: uppercase;
   letter-spacing: 0.5px;
@@ -97,7 +97,7 @@
 
 .battle-ship-lv {
   font-size: 9px;
-  color: #888;
+  color: #9097a8;
 }
 
 /* ── Resizable split container (map + nodes) ── */
@@ -194,7 +194,7 @@
 .map-route-no-data {
   padding: 8px 10px;
   font-size: 10px;
-  color: #666;
+  color: #9097a8;
   text-align: center;
   border-bottom: 1px solid rgba(15, 52, 96, 0.4);
 }
@@ -302,7 +302,7 @@
 }
 
 .formation-label {
-  color: #888;
+  color: #9097a8;
   font-weight: 600;
 }
 
@@ -311,7 +311,7 @@
 }
 
 .formation-vs {
-  color: #555;
+  color: #9097a8;
   font-size: 9px;
 }
 
@@ -344,7 +344,7 @@
 .battle-hp-label {
   font-size: 9px;
   font-weight: 600;
-  color: #888;
+  color: #9097a8;
   margin-bottom: 2px;
 }
 

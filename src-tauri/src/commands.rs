@@ -520,7 +520,10 @@ pub(crate) async fn get_event_map_statuses(
     Ok(inner.event_map_statuses.clone())
 }
 
-/// Get quest progress for active quests
+/// Get quest progress for active quests.
+///
+/// This command intentionally takes a write lock: `get_active_progress`
+/// lazily migrates missing per-quest state and persists the migrated data.
 #[tauri::command]
 pub(crate) async fn get_quest_progress(
     state: tauri::State<'_, api::models::GameState>,
@@ -621,14 +624,18 @@ pub(crate) async fn drive_login(
 #[tauri::command]
 pub(crate) async fn drive_logout(state: tauri::State<'_, GameState>) -> Result<(), String> {
     crate::action_log::record("Command", "drive_logout", None);
-    let mut inner = state.inner.write().await;
+    let (sync_tx, data_dir) = {
+        let mut inner = state.inner.write().await;
+        (inner.sync_notifier.take(), inner.data_dir.clone())
+    };
 
-    // Shut down sync engine
-    if let Some(tx) = inner.sync_notifier.take() {
+    // The sync engine may need the GameState lock while draining queued work,
+    // so never wait for channel capacity while holding that lock.
+    if let Some(tx) = sync_tx {
         let _: Result<(), _> = tx.send(drive_sync::SyncCommand::Shutdown).await;
     }
 
-    drive_sync::auth::logout(&inner.data_dir);
+    drive_sync::auth::logout(&data_dir);
     info!("Google Drive logged out");
     Ok(())
 }

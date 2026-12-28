@@ -44,6 +44,8 @@ pub struct MasterShip {
     pub api_name: String,
     #[serde(default)]
     pub api_stype: i32,
+    #[serde(default)]
+    pub api_sort_id: i32,
     #[serde(flatten)]
     _extra: serde_json::Value,
 }
@@ -142,6 +144,8 @@ pub struct PlayerShip {
     #[serde(default)]
     pub api_cond: i32,
     #[serde(default)]
+    pub api_ndock_time: i64,
+    #[serde(default)]
     pub api_fuel: i32,
     #[serde(default)]
     pub api_bull: i32,
@@ -170,6 +174,9 @@ pub struct PlayerShip {
     /// Reinforcement expansion slot (-1 = no slot, 0 = empty, >0 = equipped instance ID)
     #[serde(default)]
     pub api_slot_ex: i32,
+    /// Number of usable normal slots (api_slot always has five entries).
+    #[serde(default)]
+    pub api_slotnum: i32,
     /// Speed: 5=低速, 10=高速, 15=高速+, 20=最速
     #[serde(default)]
     pub api_soku: i32,

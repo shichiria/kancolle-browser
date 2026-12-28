@@ -1,3 +1,4 @@
+mod friendly_hp;
 mod parser;
 mod raw;
 mod storage;
@@ -392,6 +393,9 @@ pub struct BattleLogger {
     raw_enabled: bool,
     /// Counter for raw dump ordering within a sortie
     raw_seq: u32,
+    /// Damage control still on board in the current battle: master IDs by
+    /// position in `friendly_hp`, the next one to be used first
+    pub(super) damage_control: Vec<Vec<i32>>,
 }
 
 impl BattleLogger {
@@ -415,6 +419,7 @@ impl BattleLogger {
             raw_enabled_path: Some(raw_enabled_path),
             raw_enabled,
             raw_seq: 0,
+            damage_control: Vec::new(),
         };
         logger.fix_interrupted_records();
         logger
@@ -564,7 +569,8 @@ impl BattleLogger {
             nodes: Vec::new(),
             start_time: now,
             end_time: None,
-            is_combined: combined_flag > 0,
+            // Fleets 3 and 4 sail alone even while 1 and 2 form a combined fleet.
+            is_combined: combined_flag > 0 && deck_id == 1,
             gauge_num,
         };
 
@@ -582,6 +588,7 @@ impl BattleLogger {
 
         self.active_sortie = Some(sortie);
         self.pending_battle = None;
+        self.damage_control.clear();
     }
 
     /// Handle map next (api_req_map/next)
@@ -649,6 +656,21 @@ impl BattleLogger {
         self.active_sortie.is_some()
     }
 
+    /// A day battle has been fought and its result has not arrived.
+    pub fn is_fighting(&self) -> bool {
+        self.pending_battle.is_some()
+    }
+
+    /// Note the damage control of the fleet before a battle starts.
+    pub fn load_damage_control(&mut self, damage_control: Vec<Vec<i32>>) {
+        self.damage_control = damage_control;
+    }
+
+    /// What is left of it after the battles handled so far.
+    pub fn damage_control(&self) -> &[Vec<i32>] {
+        &self.damage_control
+    }
+
     /// Get a reference to the active sortie (for reading map_area etc.)
     pub fn active_sortie_ref(&self) -> Option<&SortieRecord> {
         self.active_sortie.as_ref()
@@ -714,6 +736,11 @@ impl BattleLogger {
 // =============================================================================
 
 /// Parse URL-encoded form body into key-value pairs
+/// One value of a request body.
+pub(crate) fn form_value(body: &str, key: &str) -> Option<String> {
+    parse_form_body(body).remove(key)
+}
+
 fn parse_form_body(body: &str) -> HashMap<String, String> {
     body.split('&')
         .filter_map(|pair| {

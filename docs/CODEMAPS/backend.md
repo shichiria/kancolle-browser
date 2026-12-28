@@ -1,168 +1,114 @@
-<!-- Generated: 2026-05-05 | Updated: 2026-07-11 | Token estimate: ~1150 -->
-# Backend (Rust/Tauri)
+# バックエンド地図（`src-tauri/src`）
 
-## Modules (lib.rs → 20 modules)
-action_log, api, battle_log, ca, commands, cookie, drive_sync, expedition,
-game_window, improvement, kantai, management, migration, mouse_hook,
-overlay, proxy, quest_progress, quests, senka, sortie_quest, ui_event
+最終照合: 2026-12-28 / v0.6.0
 
-api/ サブモジュール: mod, models, battle, ship, fleet, formation, minimap,
-air_corps (基地航空隊), battle_info (戦闘情報オーバーレイ), dto/, tests
+「主な公開項目」は関数・型。**太字**は Tauri コマンド。登録一覧は `lib.rs` の `generate_handler!`。
 
-## Tauri Commands (lib.rs → invoke_handler)
-### Game Window (`game_window/{mod,windows,macos}.rs`)
-open_game_window, close_game_window, set_game_zoom, toggle_game_mute, get_game_mute
+## ルート
 
-### Management Window (management.rs) — React SPA hide/show
-show_management_window, hide_management_window, toggle_management_window
+| ファイル | 責務 | 主な公開項目 |
+|---|---|---|
+| `main.rs` | 実行ファイルの入口 | `lib.rs` の `run` を呼ぶ |
+| `lib.rs` | 起動手順、共有状態 `AppState`、コマンド登録 | `run` |
+| `action_log.rs` | 操作・イベントの JSON Lines 記録 | `init` `record` `log` `flush` `get_recent` |
+| `ca.rs` | プロキシ用 CA の信頼ストア登録 | **`is_ca_installed`** **`install_ca_cert`** |
+| `commands.rs` | データ参照・記録操作・Drive などのコマンド | **`get_expeditions`** **`check_expedition_cmd`** **`get_sortie_quests`** **`get_active_quest_ids`** **`check_sortie_quest_cmd`** **`get_map_recommendations`** **`check_map_recommendation_cmd`** **`get_improvement_list`** **`get_ship_list`** **`get_equipment_list`** **`get_owned_formation_inventory`** **`resolve_event_formation_data`** **`get_battle_logs`** **`get_event_map_statuses`** **`get_air_bases`** **`get_quest_progress`** **`update_quest_progress`** **`clear_quest_progress`** **`clear_improved_history`** **`clear_battle_logs`** **`clear_raw_api`** **`set_raw_api_enabled`** **`get_raw_api_enabled`** **`drive_login`** **`drive_logout`** **`get_drive_status`** **`drive_force_sync`** **`get_action_log`** **`get_current_screen`** **`get_current_fleet`** **`get_quest_filters`** **`get_screen_sample_summary`** **`get_proxy_port`** **`log_frontend_event`** **`log_frontend_events`** |
+| `control_bar.rs` | コントロールバーに出す状態 | **`get_control_bar_state`** `notify_overlay_settings` |
+| `commands/cache.rs` | ゲームキャッシュの読み出し・消去、ブラウザデータ初期化 | **`get_cached_resource`** **`get_map_layout`** **`clear_resource_cache`** **`clear_browser_cache`** **`reset_browser_data`** |
+| `cookie.rs` | DMM Cookie の保存と復元 | **`save_game_cookies`** **`clear_cookies`** `restore_cookies_native` `collect_dmm_cookies` |
+| `diagnostics.rs` | 起動ごとの診断ログ | `init` `attach` `frontend_event` `redact_sensitive` `shutdown` |
+| `equipment_bonus.rs` | 装備ボーナスの星表示（ローカルの版固定データで照合） | `start` `stars` `on_click` `may_observe` `invalidate` |
+| `equipment_bonus_tests.rs` | 上のテスト | — |
+| `equipment_selector.rs` | 装備選択画面の一覧を所持装備から再構成 | `observe_api` `list` `rows` `assigned` `distrust` |
+| `events.rs` | Tauri イベント名の定数 | 定数のみ |
+| `game_init.js` | ゲーム WebView に注入する初期化スクリプト | — |
+| `log_io.rs` | ログファイルの書き込み・世代整理・定期 flush | `open_append` `write_line` `flush_all` `cleanup_files` `start_periodic_flush` |
+| `map_layout.rs` | キャッシュしたゲーム資材からマップ配置を組む | `resource_key` `build_layout` `spots_only` |
+| `migration.rs` | 旧データ配置を `sync/` `local/` へ移す | `migrate_data_dir` |
+| `minimap_window.rs` | ミニマップの位置・大きさ・調整 | **`set_minimap_adjusting`** **`move_minimap`** **`resize_minimap`** **`reset_minimap_layout`** **`save_minimap_layout`** `restore` `reposition` `show` `clear` |
+| `mouse_hook.rs` | ゲーム窓のクリックを受動的に監視（Windows） | `install` `uninstall` `consume_clicks` `screen_sample_summary` |
+| `nozaki_timer.rs` | 給糧艦タイマーと艦隊状態オーバーレイ | `sync` `update_ship_selection` `refresh_overlay` `reposition_overlay` |
+| `overlay.rs` | キャンバス座標の変換、大破進撃警告、重ね表示の ON/OFF | **`dismiss_overlay`** **`set_*_enabled`** **`get_*_enabled`** `GameCanvas` `show_taiha_dialog` `reposition_*` |
+| `practice_alert.rs` | 演習の締切までの分数 | `minutes_remaining` `record_exercise` |
+| `sensitive.rs` | ログで伏せるキーの判定（`src/sensitive-keys.json` と共有） | `is_sensitive_key` |
+| `settings.rs` | 画面設定の小さな永続化 | `persist_flag` `restore_flag` `persist_json` `restore_json` |
+| `ship_selector.rs` | 編成の艦選択画面に重ねる cond 表示 | `start` `recognize` `rows` `invalidate` `signal_input` |
+| `window_layout.rs` | 窓の位置・大きさ・開閉の保存と復元 | `restore_auxiliary` `restore_game` `reopen` `save` `start_autosave` |
+| `window_toggle.rs` | バーからの画面の開閉 | **`toggle_view`** **`get_management_tab`** **`report_management_tab`** `open_views` `watch_foreground` `intercept_close_as_hide` |
 
-### Kantai Window (kantai.rs) — Fleet panel hide/show
-show_kantai_window, hide_kantai_window, toggle_kantai_window
+## `api/` — 傍受した API の解析と状態更新
 
-### Quests Window (window_toggle.rs) — Quest view hide/show
-show_quests_window, hide_quests_window, toggle_quests_window
+| ファイル | 責務 | 主な公開項目 |
+|---|---|---|
+| `mod.rs` | 受信順を守る FIFO の入口 | `process_api` `ApiDispatcher` |
+| `parse.rs` | エンドポイントごとの解析 | `parse` `ParsedApi` |
+| `dispatch.rs` | 解析結果を状態へ適用 | `apply` |
+| `port.rs` | マスターと母港の処理 | `process_start2` `process_port` |
+| `ship.rs` | 艦の更新・消費、装備マーク、先制対潜判定 | `build_ship_info` `process_ship3` `process_charge` `remove_consumed_ships` `collect_ship_marks` |
+| `fleet.rs` | 編成変更と艦隊イベント | `process_hensei_change` `process_hensei_preset_select` `emit_fleet_update` `parse_expedition` `apply_expeditions` |
+| `quest.rs` | 任務一覧から受託中を更新 | `process_questlist` |
+| `battle.rs` | 出撃・戦闘の処理 | `is_battle_endpoint` `process_battle` |
+| `battle/escape.rs` | 退避艦の特定 | `ship_ids` |
+| `battle/exercise.rs` | 演習結果 | `process_exercise_result` |
+| `battle/taiha.rs` | 進撃すると沈むおそれのある艦の判定と知らせ | `ships_at_risk` `load_damage_control` `use_up_damage_control` `publish` |
+| `battle/tests.rs` | 戦闘処理のテスト | — |
+| `air_corps.rs` | 基地航空隊 | `parse_base_air_corps` `apply_set_plane` `apply_supply` `apply_battle_attack` |
+| `battle_info.rs` | 戦闘情報（交戦形態・制空）と大破の予告 | `show_battle_info_overlay` `hide_battle_info_overlay` `refresh_taiha_notice` |
+| `formation.rs` | 陣形の記憶と陣形ヒント | `load_memory` `remember_selection` `show_formation_hint` `hide_formation_hint` |
+| `minimap.rs` | ミニマップへの送信 | `update_minimap_overlay` `send_minimap_data` |
+| `screen.rs` | API から現在画面を推定 | `update_from_api` `has_fleet_tabs` |
+| `tests.rs` | 解析と状態更新のテスト | — |
+| `dto/mod.rs` | DTO のモジュール宣言 | — |
+| `dto/{member,request}.rs` | 会員系の応答と、リクエストの型 | `Api*Response` `*Req` |
+| `dto/{battle,air_corps,ranking}.rs` | 戦闘・基地航空隊・ランキングの型 | `ApiBattleResponse` ほか |
+| `models/mod.rs` | 状態の型 | `GameState` `GameStateInner` `ShipInfo` |
+| `models/wire.rs` | API の生の型 | `ApiResponse` `ApiStart2` `ApiPort` |
+| `models/summary.rs` | フロントへ渡す型 | `PortSummary` `FleetSummary` `ShipListResponse` |
+| `models/air_base.rs` | 基地航空隊の型 | `AirBase` |
 
-### Improvement Window (window_toggle.rs) — 改修 view hide/show
-show_improvement_window, hide_improvement_window, toggle_improvement_window
+## `battle_log/` — 出撃記録（[設計](../SPEC/battle-log.md)）
 
-### Ships Window (window_toggle.rs) — 艦娘一覧 view hide/show
-show_ships_window, hide_ships_window, toggle_ships_window
+| ファイル | 責務 | 主な公開項目 |
+|---|---|---|
+| `mod.rs` | 型と出撃の開始・移動・帰投 | `BattleLogger` `SortieRecord` `on_sortie_start` `on_map_next` `on_port` |
+| `parser.rs` | 昼戦・夜戦・結果の解析と HP 計算 | `on_battle` `on_midnight_battle` `on_battle_result` |
+| `friendly_hp.rs` | 味方の HP とダメコンの消費 | `FriendlyHp` |
+| `parser/tests.rs` | HP 計算のテスト。実記録との照合 2 件は `--ignored` | — |
+| `storage.rs` | JSON の保存・読み込み・中断記録の修復 | `save_to_disk` `get_records_by_date_range` `reload_from_disk` |
+| `raw.rs` | API 全ログの書き出し | `save_to_disk` |
 
-### Proxy/Cert (commands.rs, ca.rs)
-get_proxy_port, is_ca_installed, install_ca_cert
+## `proxy/` `game_window/`
 
-### Debug (commands.rs)
-get_action_log, get_current_screen, get_current_fleet, get_quest_filters
+| ファイル | 責務 | 主な公開項目 |
+|---|---|---|
+| `proxy/mod.rs` | ローカル MITM プロキシ、API の抽出、資材キャッシュ | `start_proxy` `ca_pem_path` |
+| `game_window/mod.rs` | ゲームウィンドウの生成・拡大率・消音 | — |
+| `game_window/tests.rs` | 上のテスト | — |
+| `game_window/platform.rs` | OS 別実装の切り替え | `implementation::*` |
+| `game_window/windows.rs` | WebView2 固有の処理 | `configure_webview` `capture_game_image` `set_muted` |
+| `game_window/macos.rs` | WKWebView 固有の処理 | `configure_webview` `set_muted` |
+| `game_window/screenshot.rs` | 撮影と保存先の設定 | **`take_game_screenshot`** **`get_screenshot_settings`** **`set_screenshot_settings`** **`get_default_screenshot_settings`** **`choose_screenshot_directory`** |
+| `game_window/webview_diagnostics.rs` | DMM と子フレームの読み取り専用診断 | `install` |
 
-### Fleet/Ship Data (commands.rs)
-get_ship_list, get_equipment_list, get_air_bases
+## 機能モジュール
 
-### Expedition (commands.rs)
-get_expeditions → expedition::get_all_expeditions()
-check_expedition_cmd → expedition::check_expedition()
+| ファイル | 責務 | 主な公開項目 |
+|---|---|---|
+| `drive_sync/mod.rs` | 同期の型とマニフェスト | `SyncCommand` `load_manifest` `save_manifest` |
+| `drive_sync/auth.rs` | Google OAuth | `authenticate` `try_restore_auth` `logout` |
+| `drive_sync/engine.rs` | 同期ループ | `start_sync_engine` |
+| `drive_sync/files.rs` | Drive のファイル操作 | `upload_file` `download_file` `list_files` `delete_file` |
+| `expedition/mod.rs` | 遠征条件の定義と判定 | `get_all_expeditions` `check_expedition` |
+| `improvement/mod.rs` | 改修一覧と改修履歴 | `build_improvement_list` `load_improved_history` |
+| `quest_progress/mod.rs` | 任務進捗の加算 | `on_battle_result` `on_exercise_result` `manual_update` `get_active_progress` |
+| `quest_progress/storage.rs` | 進捗の保存と定期リセット | `load_progress` `save_progress` `check_resets` |
+| `senka/mod.rs` | 戦果の記録と集計 | `SenkaTracker` `decrypt_ranking`（再公開） |
+| `senka/support.rs` | 月・更新時刻・締切、ファイル読み書き | `current_ranking_month` `ranking_data_cutoff` |
+| `senka/ranking.rs` | ランキング復号 | `decrypt_ranking` |
+| `senka/tests.rs` | 戦果のテスト | — |
+| `sortie_quest/mod.rs` | 出撃任務と海域おすすめの編成判定 | `get_all_sortie_quests` `check_sortie_quest` `check_map_recommendation` |
+| `sortie_quest/tests.rs` | 上のテスト | — |
+| `ui_event/mod.rs` | クリック座標と画面から UI イベントを判定 | `detect_event` `Screen` `UiEvent` |
+| `ui_event/tests.rs` | 上のテスト | — |
 
-### Sortie Quest (commands.rs)
-get_sortie_quests, check_sortie_quest_cmd, get_active_quest_ids
-get_map_recommendations, check_map_recommendation_cmd
-
-### Quest Progress (commands.rs)
-get_quest_progress, update_quest_progress, clear_quest_progress
-
-### Battle Log (commands.rs)
-get_battle_logs, clear_battle_logs
-
-### Improvement (commands.rs)
-get_improvement_list, clear_improved_history
-
-### Cache/Resource (commands.rs)
-get_cached_resource, get_map_sprite, clear_resource_cache, clear_browser_cache
-
-### Overlay (overlay.rs)
-set_overlay_visible, dismiss_overlay, toggle_minimap, get_minimap_enabled
-move_minimap, resize_minimap, set_formation_hint_enabled, get_formation_hint_enabled
-set_taiha_alert_enabled, get_taiha_alert_enabled
-set_battle_info_enabled, get_battle_info_enabled
-show_expedition_notification, hide_expedition_notification
-
-### Cookie/Browser (cookie.rs, commands.rs)
-save_game_cookies, clear_cookies, reset_browser_data
-
-### Drive Sync (commands.rs)
-drive_login, drive_logout, get_drive_status, drive_force_sync
-
-### Raw API (commands.rs)
-set_raw_api_enabled, get_raw_api_enabled, clear_raw_api
-
-## Click / Screen Tracking (mouse_hook.rs + ui_event/)
-- `mouse_hook` (Win-only): SetWindowsHookExW(WH_MOUSE_LL) on dedicated thread,
-  emits `GameClick { x, y }` for left-clicks within game window canvas
-- `consume_clicks`: reads `AppState.current_screen`, calls `ui_event::detect_event`,
-  updates current_screen / current_fleet / current_quest_period / current_quest_category
-  on Navigate / SideMenuClick / FleetSelect / QuestFilter / QuestCategoryFilter,
-  emits `screen-changed` / `fleet-view-changed` / `quest-filters-changed` / `click-event` / `click-screenshot`
-- `ui_event::detect_event(screen, x, y) -> UiEvent`: coordinate → semantic mapping
-  per known game screen (calibrated to user's actual UI as of 2026-05-05;
-  see [docs/KNOWLEDGE/ui-regions.md](../KNOWLEDGE/ui-regions.md))
-
-## API Interceptor (api/mod.rs → process_api)
-Routing: endpoint string → ParsedApi enum, delegates to sub-modules.
-Two-tier: Category A (stateful — port, battle, fleet) + Category B (info-only — ranking, useitem).
-
-API → Screen mapping (`screen_from_api`):
-- api_port/port → Homeport
-- api_start2/getData → Unknown (game-restart reset)
-- api_req_hensei/* → FleetComposition
-- api_req_kaisou/* → Remodel
-- api_req_hokyu/charge → Resupply
-- api_req_nyukyo/{start,speedchange} → RepairDockSelect
-- api_req_kousyou/{createship,destroyship,destroyitem2,getship,…} → Factory
-- api_req_kousyou/createitem → FactoryDevelop
-- api_get_member/questlist, api_req_quest/* → QuestList
-- api_get_member/mapinfo → SortieSelectChinjufu
-
-Other key endpoints:
-- api_start2 → MasterData parse (ships, equip, missions)
-- api_port → PortData build (typed DTOs: dto::member), fleet/quest/senka emit
-- api_req_map/start → sortie start
-- api_req_sortie/battle* → api::battle module
-- api_req_battle_midnight/* → api::battle module
-- api_req_sortie/battleresult → api::battle (result, quest progress)
-- api_req_hensei/* → api::fleet (composition change)
-- api_req_quest/* → quest start/stop/list
-- api_req_kousyou/remodel_slot → improvement tracking
-- api_req_practice/* → api::battle (exercise tracking)
-- api_req_ranking/mxltvkpyuklh → ranking decryption (dto::ranking)
-- Ship slot/equip updates → api::ship module
-
-## DTOs (api/dto/)
-- battle.rs — Battle/quest/remodel response structs
-- member.rs — Typed port/slot_item/ndock API response parsing
-- ranking.rs — Ranking API entry structs for senka decryption
-- request.rs — Hensei/remodel/quest request body structs
-
-## Events (backend → frontend)
-### Game state
-port-data, fleet-updated, quest-list-updated, quest-progress-updated
-sortie-complete, sortie-update, senka-updated, kancolle-api
-proxy-ready, drive-sync-status, drive-data-updated
-quest-started, quest-stopped, air-base-updated
-
-### Click / Screen tracking
-screen-changed (payload: `"Homeport"` etc.)
-fleet-view-changed (payload: 1-4 / 5=他 / null)
-quest-filters-changed (payload: `{period, category}`)
-click-event (payload: `{ts, x, y, screen, event}`)
-click-screenshot (payload: `{ts, x, y, image: data:image/png;base64,…}`)
-
-## State (AppState)
-- proxy_port, game_muted
-- formation_hint_enabled, taiha_alert_enabled, minimap_enabled, battle_info_enabled
-- expedition_notify_visible
-- formation_hint_rect, game_zoom, minimap_position, minimap_size
-- last_battle_info
-- **current_screen** (`ui_event::Screen`) — inferred game screen
-- **current_fleet** (`Option<u32>`) — selected fleet (1-4, 5=他) on fleet-bearing screens
-- **current_quest_period** (`Option<String>`) — QuestList left filter
-- **current_quest_category** (`Option<String>`) — QuestList top filter
-
-GameState: Arc<RwLock<GameStateInner>>
-├── master: MasterData (ship/equip/mission definitions)
-├── ships: HashMap<i64, ShipInfo>
-├── slot_items: HashMap<i64, PlayerSlotItem>
-├── fleets: Vec<Fleet>
-├── profile: UserProfile (admiral name, level, exp)
-├── battle_logger: BattleLogger
-├── senka_tracker: SenkaTracker
-├── quest_progress: QuestProgressState
-└── sortie: SortieState
-
-## Action Log (action_log.rs, dev only)
-JSONL ring buffer + file output at `%LOCALAPPDATA%\com.eo.kancolle-browser\local\action_logs\actions_YYYYMMDD.jsonl`.
-Categories: `API` / `API_PARSED` / `Event` / `State` / `Command` / `Click` / `Screen` / `Fleet` / `Quest`.
-Mouse-hook clicks also save full + cropped PNG screenshots in `screenshots/` (rate-limited to 1 in flight).
-
-## Tests (api/tests.rs — 1,764L + ui_event/tests.rs)
-- API handler tests covering port parsing, fleet updates, battle processing,
-  quest progress, senka tracking, DTO deserialization
-- ui_event coordinate tests calibrated to actual user clicks (see
-  `real_session_*` tests for ground-truth assertions)
+`overlay.rs` `window_toggle.rs` `game_window/mod.rs` `lib.rs` のコマンド名は `generate_handler!` を参照。

@@ -1,139 +1,123 @@
 # ドメインバグレビュー観点
 
-コードレビュー時にドメイン知識に基づいて確認すべき観点一覧。
-各項目の詳細は対応するKNOWLEDGEファイルを参照。
+最終照合: 2026-12-28 / 2cfd838
 
-## 1. インデックス & オフセット正確性 → battle.md
+コードレビューでドメイン知識に照らして確認する観点。仕様の詳細は各 KNOWLEDGE ファイルが正。「現状の欠け」は未対応の箇所で、正しい仕様ではない。
 
-- [ ] HP配列インデックスが想定サイズに一致 (通常6, 連合12)
-- [ ] `api_kouku_combined` が offset +6 でダメージ適用 (第2艦隊)
-- [ ] `api_raigeki_combined` が offset +6 でダメージ適用 (第2艦隊)
-- [ ] Hougeki `api_at_eflag` 方向: 1=敵→味方, 0=味方→敵
-- [ ] `api_ship_ke` パディング (-1) がフィルタされている
-- [ ] 連合艦隊HP分割: `main_fleet_count + i` で護衛インデックス
-- [ ] 艦隊インデックスの重複なし (例: `fleet_idx == 1` 時の `vec![fleet_idx, 1]`)
-- [ ] Raigeki `api_fdam`/`api_edam` が `hp.len()` に対して境界チェック
+## 1. 戦闘の配列と添字 → [battle.md](battle.md)
 
-## 2. 戦闘フェーズ順序 → battle.md
+- [ ] HP 配列の長さは艦の数（通常は 4〜6 もあり得る）。6 や 12 を前提にしない
+- [ ] 砲撃の `api_at_eflag`: 1 = 敵→味方、0 = 味方→敵
+- [ ] `api_ship_ke` の 0 以下を除き、`api_ship_lv`・`api_eSlot` の先頭の詰め物とずらして対応させる
+- [ ] `api_fdam` / `api_edam` を足すときは `hp.len()` の境界を確認する
+- [ ] HP は計算後に `.max(0)`
 
-- [ ] ダメージフェーズが正規順序で適用 (kouku → opening_atack → opening_taisen → hougeki1/2/3 → raigeki)
-- [ ] 連合艦隊フェーズが含まれている (api_kouku_combined, api_raigeki_combined)
-- [ ] 夜戦HPが夜戦レスポンスの `api_f_nowhps` から開始 (昼戦のものではない)
-- [ ] フェーズの二重適用やスキップなし
-- [ ] `sp_midnight` (夜戦開始) が新規PendingBattleを正しく生成
+味方の HP は随伴艦も含めて計算し、番号 6 以降を随伴に当てる（`battle_log/friendly_hp.rs`）。敵の随伴（`api_e_nowhps_combined` など）はまだ読まない。連合関連を触るときは battle.md 10 章を基準にする。
 
-## 3. Null/欠損データ処理 → state-transitions.md
+## 2. 戦闘フェーズ → [battle.md](battle.md)
 
-- [ ] 全戦闘フェーズがnull JSONをガード (`api_data.get(key)` + nullチェック)
-- [ ] `Option` アンラップが `?` or `unwrap_or` を使用 (APIデータに素の `.unwrap()` なし)
-- [ ] DTOのオプショナルフィールドに `#[serde(default)]`
-- [ ] Float→Int: `.as_f64().unwrap_or(0.0) as i32` パターンの一貫使用
+- [ ] 昼戦の適用順: kouku → opening_atack → opening_taisen → hougeki1/2/3 → raigeki
+- [ ] 夜戦は夜戦応答の `api_f_nowhps` から始める
+- [ ] 夜戦開始（`sp_midnight`）は `PendingBattle` がなくても作れる
+- [ ] フェーズの二重適用をしない。null のフェーズは飛ばす
 
-## 4. 連合艦隊ロジック → battle.md
+- [ ] HP が 0 になった攻撃ごとに、ダメコンを 1 個使って復活させる（`FriendlyHp::after`）
 
-- [ ] `is_combined` フラグが `state.profile.combined_flag > 0` で出撃時に設定
-- [ ] 護衛艦隊は常にfleetインデックス1
-- [ ] HP配列分割が境界超過しない (`hp_states.get()` を使用、直接index不可)
-- [ ] 大破警告が第1・第2艦隊の両方をカバー
-- [ ] 戦闘後HP更新が両艦隊をカバー
-- [ ] キャッシュされた母港データサマリーが両艦隊を更新
+現状の欠け: 敵の HP 計算は、支援、基地航空隊、噴式、友軍のダメージを引かない。
 
-## 5. 時刻境界ロジック → quest.md, senka.md
+## 3. null・欠損 → [state-transitions.md](state-transitions.md)
 
-- [ ] JST 05:00境界: `now < today_5am` なら境界 = 昨日の05:00
-- [ ] 四半期リセット: `q_month == 12 && m <= 3` → year - 1
-- [ ] 年次リセット: 4月1日 (1月1日ではない)
-- [ ] 週次リセット: 月曜 05:00 (日曜ではない)
-- [ ] 戦果月境界: 月末日 22:00 JST
-- [ ] EOボーナスカットオフタイミング正確
-- [ ] ランキングチェックポイント: 03:00, 15:00 JST
+- [ ] API データに素の `.unwrap()` を使わない
+- [ ] DTO の任意項目は `Option` か `#[serde(default)]`
+- [ ] ダメージは `.as_f64()` で読んでから整数にする
 
-## 6. 装備スロット処理 → equipment.md
+## 4. 連合艦隊
 
-- [ ] ダメコンチェックで `slot` と `slot_ex` の両方を走査
-- [ ] ドラム缶カウントで `slot` と `slot_ex` の両方を走査
-- [ ] 装備依存ロジック全般で `slot` と `slot_ex` の両方を走査
-- [ ] `slot_ex` セマンティクス: -1 (未開放), 0 (空), >0 (装備あり)
-- [ ] `api_type` 配列: index 2 = item_type, index 3 = icon_type
+- [ ] `is_combined` は出撃開始時の `combined_flag > 0`
+- [ ] 随伴は艦隊の添字 1。大破判定と戦闘後の HP 更新は第1・第2艦隊の両方
+- [ ] 結合配列の随伴側は `main_fleet_count + i` を `get` で引く（直接添字にしない）
+- [ ] 随伴旗艦は大破警告の対象外（`api/battle/taiha.rs` の `is_exempt`）
 
-## 7. 状態遷移安全性 → state-transitions.md
+## 5. 時刻の境界 → [quest.md](quest.md)、[senka.md](senka.md)
 
-- [ ] `on_port()` がアクティブ出撃を完了 (`end_time` 設定, `completed` へ遷移)
-- [ ] `pending_battle` が `on_battle_result()` で `.take()` により消費
-- [ ] `active_sortie` が戦闘処理前にNoneチェックされている
-- [ ] 任務状態: API state 1=未受託, 2=進行中, 3=完了
-- [ ] リソースライフサイクル: 新同期エンジン起動前に旧をシャットダウン
-- [ ] `add_battle_exp` / `add_eo_bonus` で月境界チェック
+- [ ] 任務の日次は JST 05:00、週次は月曜 05:00
+- [ ] 四半期は 3/6/9/12 月の 1 日 05:00。1〜2 月は前年 12 月。月初直後（翌日 05:00 前を含む）も確認する
+- [ ] 年次はアプリが一律 4月1日（実際は任務ごとに違う）
+- [ ] 戦果の月境界は月末日 22:00。EO ボーナスは 22:00 以降無効、任務ボーナスは 14:00 以降が翌月扱い
+- [ ] ランキングの区切りは 03:00・15:00
 
-## 8. フロントエンド状態一貫性
+## 6. 装備スロット → [equipment.md](equipment.md)
 
-- [ ] イベント駆動更新が現在のフィルタ状態に一致 (日付範囲, ページネーション)
-- [ ] 総数カウント (`battleLogsTotal`) が本当に新規レコードのみでインクリメント
-- [ ] レンダー間で共有する可変フラグに `useRef` を使用 (クロージャ変数でなく)
-- [ ] ステールクロージャ防止: useEffect内のイベントリスナーでrefsを更新
-- [ ] `setBattleLogs` のupsertロジックが新規・既存の両方を正しく処理
+- [ ] ダメコン・ドラム缶などの装備判定は `slot` と `slot_ex` の両方を見る
+- [ ] `slot_ex`: -1 未開放、0 空、正の値は装備
+- [ ] 実スロット数は `api_slotnum`（`api_slot` は常に 5 要素）
+- [ ] `api_type` の添字 2 = 種別、3 = アイコン
+- [ ] 所持状態を変える API を足したら `equipment_selector::observe_api` の未装備一覧への影響も確認する（[equipment-bonus-stars.md](../SPEC/equipment-bonus-stars.md) 3 章）
 
-## 9. 遠征条件ロジック → expedition.md
+## 7. 状態遷移 → [state-transitions.md](state-transitions.md)
 
-- [ ] 全条件がAND (すべて通過する必要あり)
-- [ ] `ShipTypeCount` がstype所属でチェック (艦名ではない)
-- [ ] CVE判定に `stype == 7` AND マスターID in `CVE_SHIP_IDS` の両方が必要
-- [ ] ドラム缶 = `item_type == 30` (icon_typeやslotitem_idではない)
-- [ ] `DrumShipCount` はドラム搭載艦数、`DrumTotal` はドラム総数
-- [ ] ドラム検出で `slot` と `slot_ex` の両方を走査
+- [ ] `on_port()` が出撃を終了して保存し、`pending_battle` を捨てる
+- [ ] `on_battle_result()` は `pending_battle` を `.take()` する
+- [ ] 戦闘処理の前に `active_sortie` が None でないか確認する
+- [ ] 任務の `api_state`: 1 = 未受託、2 = 遂行中、3 = 達成
+- [ ] 同期エンジンなど常駐タスクを置き換えるときは旧タスクが終了すること
+- [ ] 戦果の加算（`add_battle_exp`・`add_eo_bonus`）は月境界を確認する
 
-## 10. 改修ロジック → equipment.md
+## 8. フロントエンド
 
-- [ ] 曜日計算がJSTを使用 (ローカルタイムゾーンではない)
-- [ ] 担当艦 = `fleets[0][1]` (第1艦隊、インデックス1、0-based)
-- [ ] 消費装備数 = 全パスの最大値
-- [ ] BOM (`U+FEFF`) が埋め込みJSONパース前に除去
+- [ ] イベントでの一覧更新が現在のフィルタ（日付範囲）に合う
+- [ ] 総数（`battleLogsTotal`）は新規レコードのときだけ増やす
+- [ ] イベントリスナーが古いクロージャを掴まない（`useRef` で最新を参照）
 
-## 11. 出撃任務マッチング → quest.md
+現状の欠け: `App.tsx` の `SORTIE_COMPLETE` / `SORTIE_UPDATE` は日付範囲を見ずに一覧へ追加する。
 
-- [ ] `ContainsShipName` が `starts_with` (前方一致) を使用、完全一致ではない
-- [ ] `OrConditions` がいずれか一つの条件セットで満足
-- [ ] 海域マッチング: 完全一致を優先、次にベース海域 (ゲージサフィックス除去)
-- [ ] ランク比較が数値 (S=5 > A=4 > B=3 ...)
+## 9. 遠征条件 → [expedition.md](expedition.md)
 
-## 12. 戦闘結果詳細 → battle.md
+- [ ] 条件はすべて AND
+- [ ] 艦種の条件は stype で判定する
+- [ ] 護衛空母は stype 7 かつ `CVE_SHIP_IDS` に含まれる
+- [ ] ドラム缶は `item_type == 30`。搭載艦数（`DrumShipCount`）と総数（`DrumTotal`）を区別する
 
-- [ ] `api_mvp` が **1-based** (1 = 1番艦)
-- [ ] ドロップ判定: `api_get_flag[1] == 1` (インデックス1、0ではない)
-- [ ] 制空状態が `api_kouku.api_stage1.api_disp_seiku` から取得
-- [ ] 陣形: `[自, 敵, 交戦形態]` — 連合は 11-14 範囲
+## 10. 改修 → [equipment.md](equipment.md)
 
-## 13. 大破 & オーバーレイ → overlay.md
+- [ ] 曜日は JST
+- [ ] 二番艦は第1艦隊の添字 1
+- [ ] 消費装備数は全経路の最大値
+- [ ] 埋め込み JSON は BOM を除いてから読む
 
-- [ ] 大破閾値: `hp / maxhp ≤ 0.25` AND `hp > 0`
-- [ ] ダメコン = `icon_type == 14`、`slot` と `slot_ex` の両方チェック
-- [ ] 陣形キーフォーマット: `"{area}-{no}-{cell}"` (3パーツ)
-- [ ] オーバーレイ座標にズーム倍率 AND `scale_factor` の両方を適用
+## 11. 出撃任務の判定 → [quest.md](quest.md)
 
-## 14. 戦果詳細 → senka.md
+- [ ] 艦名は前方一致（`name_matches`）
+- [ ] `OrConditions` はいずれか 1 組の成立で満たす
+- [ ] 海域は完全一致を優先し、次にゲージの接尾辞を除いて比べる
+- [ ] ランクは数値で比較（S=5 > A=4 > B=3 > C=2 > D=1 > E=0）
 
-- [ ] 任務ボーナスが `api_type == 18` (clearitemget内) で識別
-- [ ] 月末日 14:00 JST 以降の任務ボーナス → `quest_late`
-- [ ] 月末日 22:00 JST 以降のEOボーナス → 翌月
-- [ ] 確定戦果ベースが累積計算をオーバーライド
+## 12. 戦闘結果・大破・表示 → [battle.md](battle.md)、[overlay.md](overlay.md)
+
+- [ ] `api_mvp` は 1 始まり
+- [ ] ドロップは `api_get_flag[1] == 1`
+- [ ] 制空は `api_kouku.api_stage1.api_disp_seiku`
+- [ ] 陣形 ID: 通常 1〜6、連合 11〜14
+- [ ] 大破: `0 < hp / maxhp ≤ 0.25`。ダメコンはアイコン種別 14
+- [ ] 陣形の記憶キーは `{area}-{no}-{cell}-{normal|combined}`（3 要素の旧キーは読み取りのみ）
+- [ ] 重ね表示の座標はズーム倍率と `scale_factor` の両方を掛ける
+- [ ] 任務の戦果は `clearitemget` の `api_bounus` の `api_type == 18`
+- [ ] 確定戦果があれば累積推定より優先する
 
 ## 既知のバグパターン
 
-過去に発生した典型的なバグ。レビュー時に同類のパターンがないか確認。
+1. `slot` だけを走査して補強増設を見落とす
+2. 四半期の年・月境界の誤り
+3. 連合艦隊の随伴側（別キー・オフセット）の適用漏れ
+4. HP 配列の固定長を前提にする
+5. ダメージ適用後の負値を丸めない
+6. 追加されたダメージ源（フェーズ）の適用漏れ
+7. 常駐タスクの終了漏れ
+8. イベント更新がフィルタ範囲外のレコードを混ぜる
 
-1. **連合艦隊フェーズ漏れ**: `api_kouku_combined`, `api_raigeki_combined` に offset +6 が必要
-2. **Float→Int切り捨て**: ダメージ値は `f64`、`.as_f64()` してからキャスト
-3. **slot_ex漏れ**: `slot` のみ走査して補強増設を見落とす
-4. **四半期年境界**: `q_month == 12` かつ `m <= 3` で year - 1 が必要
-5. **連合艦隊インデックス重複**: `fleet_idx == 1` 時の `vec![fleet_idx, 1]`
-6. **HP配列境界**: 連合艦隊は12要素、通常は6
-7. **ダメージクランプ**: HP計算後に `.max(0)` で負値を防止
-8. **リソースライフサイクル**: 同期エンジン置換時にシャットダウン漏れ → タスクリーク
-9. **日付フィルタ不一致**: イベント駆動更新がアクティブなフィルタ範囲外のレコードを挿入
+## 重大度
 
-## 重大度定義
-
-- **CRITICAL**: ゲーム状態の誤り (HP計算、任務進捗、データ消失)
-- **HIGH**: 特定条件下で誤った状態 (連合艦隊、夜戦開始、月境界)
-- **MEDIUM**: 防御的コーディングの欠如 (nullガード、境界チェック、リソースリーク)
-- **LOW**: コード動作とログ/ドキュメントの不整合
+- **CRITICAL**: ゲーム状態の誤り（HP、任務進捗、データ消失）
+- **HIGH**: 特定条件で誤る（連合艦隊、夜戦開始、月境界）
+- **MEDIUM**: 防御の欠如（null、境界、リソースリーク）
+- **LOW**: コードとログ・資料の不整合

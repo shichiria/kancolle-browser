@@ -1,5 +1,17 @@
 use serde::Deserialize;
 
+/// An enemy that cannot be attacked has the text "N/A" for its HP. It is read
+/// as 0 of 0, so that the rest of the battle is not lost with it.
+fn enemy_hp<'de, D: serde::Deserializer<'de>>(source: D) -> Result<Option<Vec<i32>>, D::Error> {
+    let values = Option::<Vec<serde_json::Value>>::deserialize(source)?;
+    Ok(values.map(|values| {
+        values
+            .iter()
+            .map(|value| value.as_i64().unwrap_or(0) as i32)
+            .collect()
+    }))
+}
+
 // Unused fields in the DTOs below are kept for API schema completeness
 // (damage-phase analysis may use them later).
 #[allow(dead_code)]
@@ -13,7 +25,9 @@ pub struct ApiBattleResponse {
     pub api_e_slot: Option<Vec<Vec<i32>>>,
     pub api_f_nowhps: Option<Vec<i32>>,
     pub api_f_maxhps: Option<Vec<i32>>,
+    #[serde(default, deserialize_with = "enemy_hp")]
     pub api_e_nowhps: Option<Vec<i32>>,
+    #[serde(default, deserialize_with = "enemy_hp")]
     pub api_e_maxhps: Option<Vec<i32>>,
     pub api_midnight_flag: Option<i32>,
     pub api_kouku: Option<ApiKouku>,

@@ -67,8 +67,9 @@ mod inner {
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
     use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, GetClientRect, GetMessageW, SetWindowsHookExW, UnhookWindowsHookEx, HHOOK,
-        MSG, MSLLHOOKSTRUCT, WH_MOUSE_LL, WM_LBUTTONDOWN, WM_QUIT,
+        CallNextHookEx, GetAncestor, GetClientRect, GetMessageW, GetWindowLongPtrW,
+        SetWindowsHookExW, UnhookWindowsHookEx, WindowFromPoint, GA_ROOT, GWL_EXSTYLE, HHOOK, MSG,
+        MSLLHOOKSTRUCT, WH_MOUSE_LL, WM_LBUTTONDOWN, WM_MOUSEWHEEL, WM_QUIT, WS_EX_TRANSPARENT,
     };
 
     /// A click event detected within the game window.
@@ -78,6 +79,7 @@ mod inner {
         pub x: i32,
         /// Relative y within game window client area (physical pixels)
         pub y: i32,
+        pub wheel: bool,
     }
 
     /// Game window HWND to check bounds against.
@@ -96,13 +98,22 @@ mod inner {
     static LAST_CLICK_MS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 
     const DEBOUNCE_MS: i64 = 500;
+
+    /// Whether a click at `pt` lands in the game rather than in another window
+    /// on top of it. The click-through overlays pass the mouse on.
+    unsafe fn game_receives(game: HWND, pt: POINT) -> bool {
+        let target = GetAncestor(WindowFromPoint(pt), GA_ROOT);
+        target == game || GetWindowLongPtrW(target, GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT != 0
+    }
+
     /// Low-level mouse hook callback. Must return quickly.
     unsafe extern "system" fn mouse_hook_proc(
         n_code: i32,
         w_param: WPARAM,
         l_param: LPARAM,
     ) -> LRESULT {
-        if n_code >= 0 && w_param == WM_LBUTTONDOWN as usize {
+        if n_code >= 0 && (w_param == WM_LBUTTONDOWN as usize || w_param == WM_MOUSEWHEEL as usize)
+        {
             let ptr = l_param as *const MSLLHOOKSTRUCT;
             if ptr.is_null() {
                 let hook = HOOK_HANDLE.load(Ordering::Relaxed) as HHOOK;
@@ -132,14 +143,23 @@ mod inner {
                         return CallNextHookEx(hook, n_code, w_param, l_param);
                     };
 
+                    if !game_receives(hwnd, pt) {
+                        let hook = HOOK_HANDLE.load(Ordering::Relaxed) as HHOOK;
+                        return CallNextHookEx(hook, n_code, w_param, l_param);
+                    }
+
                     let now_ms = chrono::Utc::now().timestamp_millis();
+                    crate::ship_selector::signal_input();
                     let last = LAST_CLICK_MS.load(Ordering::Relaxed);
-                    if now_ms - last >= DEBOUNCE_MS {
-                        LAST_CLICK_MS.store(now_ms, Ordering::Relaxed);
+                    if w_param == WM_MOUSEWHEEL as usize || now_ms - last >= DEBOUNCE_MS {
+                        if w_param == WM_LBUTTONDOWN as usize {
+                            LAST_CLICK_MS.store(now_ms, Ordering::Relaxed);
+                        }
 
                         let click = GameClick {
                             x: game_x,
                             y: game_y,
+                            wheel: w_param == WM_MOUSEWHEEL as usize,
                         };
 
                         if let Ok(guard) = CLICK_TX.try_lock() {
@@ -257,6 +277,7 @@ fn screen_transition_from_event(event: &crate::ui_event::UiEvent) -> Option<Scre
     use crate::ui_event::{Screen, UiEvent};
     let (screen, label) = match event {
         UiEvent::StartGame => (Screen::Homeport, "母港".to_string()),
+        UiEvent::ReturnHomeport => (Screen::Homeport, "母港".to_string()),
         UiEvent::Navigate { target } | UiEvent::SideMenuClick { target } => {
             let screen = match target.as_str() {
                 "編成" => Screen::FleetComposition,
@@ -273,8 +294,7 @@ fn screen_transition_from_event(event: &crate::ui_event::UiEvent) -> Option<Scre
             let screen = match mode.as_str() {
                 "出撃" => Screen::SortieSelectChinjufu,
                 "遠征" => Screen::ExpeditionSelect,
-                // Practice selection has not been modeled yet.
-                "演習" => Screen::Unknown,
+                "演習" => Screen::PracticeOpponentSelect,
                 _ => Screen::Unknown,
             };
             (screen, mode.clone())
@@ -293,6 +313,12 @@ fn screen_transition_from_event(event: &crate::ui_event::UiEvent) -> Option<Scre
             };
             (screen, format!("海域選択-{}", area))
         }
+        UiEvent::SortieMapDecide => (Screen::SortieFleetSelect, "出撃-艦隊選択".to_string()),
+        UiEvent::SortieFleetBack => (
+            Screen::SortieSelectChinjufu,
+            "海域選択-鎮守府海域".to_string(),
+        ),
+        UiEvent::SortieStart => (Screen::SortieInProgress, "出撃中".to_string()),
         UiEvent::OpenAirBaseSupply => (
             Screen::AirBaseSupply1,
             "基地航空隊-第一基地航空隊".to_string(),
@@ -311,12 +337,31 @@ fn screen_transition_from_event(event: &crate::ui_event::UiEvent) -> Option<Scre
             "決定" => (Screen::ExpeditionFleetSelect, "遠征-艦隊選択".to_string()),
             _ => return None,
         },
+        UiEvent::FleetPresetOpen => (Screen::FleetPresetDeployment, "編成展開".to_string()),
+        UiEvent::FleetPresetAction { action, .. } if action == "展開" => {
+            (Screen::FleetComposition, "編成".to_string())
+        }
+        UiEvent::FleetPresetNavigate { action } if action == "戻る" => {
+            (Screen::FleetComposition, "編成".to_string())
+        }
         UiEvent::FleetChangeStart { .. } => (Screen::ShipSelection, "編成-艦船選択".to_string()),
         UiEvent::ShipSelect { .. } => (Screen::ShipChangeConfirm, "編成-変更確認".to_string()),
         UiEvent::FleetChangeConfirm => (Screen::FleetComposition, "編成".to_string()),
         UiEvent::RemodelEquipmentSlot { .. } => {
             (Screen::RemodelEquipmentSelect, "改装-装備選択".to_string())
         }
+        UiEvent::RemodelPresetOpen { mode } => {
+            let screen = if mode == "展開" {
+                Screen::RemodelEquipmentDeployment
+            } else {
+                Screen::RemodelEquipmentRecord
+            };
+            (screen, format!("改装-装備{}", mode))
+        }
+        UiEvent::RemodelPresetAction { action, .. } if action != "選択" => {
+            (Screen::Remodel, "改装".to_string())
+        }
+        UiEvent::RemodelPresetDone => (Screen::Remodel, "改装".to_string()),
         UiEvent::RemodelEquipmentFilterOpen => (
             Screen::RemodelEquipmentFilter,
             "改装-装備種別選択".to_string(),
@@ -329,6 +374,19 @@ fn screen_transition_from_event(event: &crate::ui_event::UiEvent) -> Option<Scre
             "改装-装備変更確認".to_string(),
         ),
         UiEvent::RemodelEquipmentChangeConfirm => (Screen::Remodel, "改装".to_string()),
+        UiEvent::RemodelModernizationAction { action } if action == "開く" => {
+            (Screen::RemodelModernization, "改装-近代化改修".to_string())
+        }
+        UiEvent::RemodelModernizationAction { action } if action == "キャンセル" => {
+            (Screen::Remodel, "改装".to_string())
+        }
+        UiEvent::RemodelModernizationMaterialOpen { .. } => (
+            Screen::RemodelModernizationMaterialSelect,
+            "改装-素材艦選択".to_string(),
+        ),
+        UiEvent::RemodelModernizationMaterialSelect { .. } => {
+            (Screen::RemodelModernization, "改装-近代化改修".to_string())
+        }
         UiEvent::RepairDockSelect { .. } => (Screen::RepairShipSelect, "入渠-艦船選択".to_string()),
         UiEvent::FactorySelect { mode } => {
             let screen = if mode == "開発" {
@@ -465,6 +523,11 @@ pub async fn consume_clicks(
     );
 
     while let Some(click) = rx.recv().await {
+        crate::ship_selector::invalidate(&app);
+        // A wheel changes picker pages, not the click-based screen navigator.
+        if click.wheel {
+            continue;
+        }
         // Read current screen from app state
         let current_screen = *crate::lock_or_recover(
             &app.state::<crate::AppState>().navigation.current_screen,
@@ -479,6 +542,8 @@ pub async fn consume_clicks(
 
         // Detect semantic UI event from screen + coordinates
         let event = crate::ui_event::detect_event(current_screen, click.x, click.y);
+        crate::equipment_bonus::on_click(current_screen, click.x, click.y);
+        let ship_selection_changed = crate::nozaki_timer::update_ship_selection(&app, &event);
         let event_json = serde_json::to_string(&event).unwrap_or_default();
         let transition = screen_transition_from_event(&event);
         let screen_before = debug_screen_name(current_screen);
@@ -553,7 +618,7 @@ pub async fn consume_clicks(
                         );
                     }
                 }
-                crate::nozaki_timer::refresh_overlay(&app);
+                crate::nozaki_timer::refresh_after_navigation(&app);
             }
         }
 
@@ -589,6 +654,10 @@ pub async fn consume_clicks(
             // Emit unconditionally so the kantai window stays in sync even on
             // repeated clicks of the same tab.
             let _ = app.emit(crate::events::FLEET_VIEW_CHANGED, fleet);
+            crate::nozaki_timer::refresh_overlay(&app);
+        }
+
+        if ship_selection_changed && transition.is_none() {
             crate::nozaki_timer::refresh_overlay(&app);
         }
 
@@ -906,8 +975,39 @@ mod tests {
     #[test]
     fn game_clicks_are_normalized_at_any_zoom() {
         assert_eq!(normalize_game_click(1200, 748, 600, 388), Some((600, 360)));
-        assert_eq!(normalize_game_click(600, 388, 300, 208), Some((600, 360)));
-        assert_eq!(normalize_game_click(600, 388, 599, 387), Some((1198, 718)));
+        // 50%: the page zoom halves the control bar too, so the client area is
+        // 600x374 with the game at y 14..374.
+        assert_eq!(game_content_rect(600, 374).unwrap().top, 14);
+        assert_eq!(normalize_game_click(600, 374, 300, 13), None);
+        assert_eq!(normalize_game_click(600, 374, 300, 194), Some((600, 360)));
+        assert_eq!(normalize_game_click(600, 374, 599, 373), Some((1198, 718)));
+        // 200%: bar 56px, game at y 56..1496.
+        assert_eq!(game_content_rect(2400, 1496).unwrap().top, 56);
+        assert_eq!(
+            normalize_game_click(2400, 1496, 1200, 776),
+            Some((600, 360))
+        );
+    }
+
+    #[test]
+    fn the_game_sits_under_the_zoomed_control_bar_at_every_offered_zoom() {
+        // Client sizes the game window gets (game_window_inner_size), at 100%
+        // and 150% display scaling. The bar is 28 CSS px, scaled like the page.
+        for display_scale in [1.0, 1.5] {
+            for zoom in [0.5, 0.67, 0.75, 1.0, 1.25, 1.5, 2.0] {
+                let factor: f64 = zoom * display_scale;
+                let width = (1200.0 * factor).round() as i32;
+                let height = (748.0 * factor).round() as i32;
+                let rect = game_content_rect(width, height).unwrap();
+                let bar = 28.0 * factor;
+                assert!(
+                    (rect.top as f64 - bar).abs() <= 1.0,
+                    "zoom {zoom} scale {display_scale}: top {} bar {bar}",
+                    rect.top
+                );
+                assert!((rect.height as f64 - 720.0 * factor).abs() <= 1.0);
+            }
+        }
     }
 
     #[cfg(target_os = "windows")]
@@ -1201,13 +1301,13 @@ mod tests {
 
     #[cfg(target_os = "windows")]
     #[test]
-    fn unmodeled_destination_becomes_unknown() {
+    fn practice_destination_is_modeled() {
         let change = screen_transition_from_event(&UiEvent::SelectMode {
             mode: "演習".to_string(),
         })
         .unwrap();
-        assert_eq!(change.screen, Screen::Unknown);
-        assert_eq!(debug_screen_name(change.screen), "???");
+        assert_eq!(change.screen, Screen::PracticeOpponentSelect);
+        assert_eq!(debug_screen_name(change.screen), "PracticeOpponentSelect");
     }
 }
 

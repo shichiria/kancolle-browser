@@ -99,7 +99,7 @@ export function BattleDetailView({
 
       <div className="battle-split-container" ref={splitContainerRef}>
         <div className="battle-split-top" ref={splitTopRef} style={{ flex: `0 0 ${mapRatio * 100}%` }}>
-          <MapRouteView mapDisplay={record.map_display} nodes={record.nodes} onCellClick={handleCellClick} mapMaxWidth={mapMaxWidth} />
+          <MapRouteView key={record.map_display} mapDisplay={record.map_display} nodes={record.nodes} onCellClick={handleCellClick} mapMaxWidth={mapMaxWidth} />
         </div>
         <div className="battle-splitter" onMouseDown={handleSplitterMouseDown}>
           <div className="battle-splitter-handle" />

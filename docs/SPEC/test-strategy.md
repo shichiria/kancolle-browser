@@ -1,427 +1,137 @@
-# テスト戦略仕様書
-
-## 背景と目的
-
-機能追加時に「1つ直せば1つバグが出る」手戻りが頻発していた。
-原因: データ変換ロジックに対するリグレッションテストが不在。
-
-**目的**: APIの生ログデータを入力として、データ変換・判定ロジックの自動反復テストを確立する。
-
-## 現在の状態
-
-- **Rust: 135テスト全パス** (lib 全体, ~0.25秒) / **Frontend: vitest 45テスト全パス** (2026-07-11 時点)
-- A群37エンドポイント + B群23エンドポイント = **60エンドポイント処理済み**
-- DTO整理完了: `dto/battle.rs`(戦闘系), `dto/member.rs`(艦船/装備/任務系), `dto/ranking.rs`(ランキング)
-- 全75エンドポイントのサンプルfixture取得済み（最新版、サニタイズ済み）
-
-## テスト対象の原則
-
-```
-テスト可能              テスト対象外
-─────────────          ──────────────
-APIレスポンス解析        ゲーム自動操作(規約違反)
-データ変換ロジック       Tauri IPC / WebView
-状態更新ロジック         プロキシ通信
-条件判定ロジック         Google Drive同期
-計算・集計処理           UI描画(React Component)
-ユーティリティ関数
-```
-
-## テスト全体像
-
-```
-┌─────────────────────────────────────────────────────────┐
-│                    テスト階層                              │
-├─────────────────────────────────────────────────────────┤
-│                                                         │
-│  Layer 1: Deserialization (APIレスポンス→構造体)     ✅   │
-│  ───────────────────────────────────────────────         │
-│  api::tests 実装済み (初期53 = A群36 + B群14 + 横断3、    │
-│  以降 ui_event/senka/battle_info/expedition 等に拡大)     │
-│                                                         │
-│  Layer 2: Transformation (構造体→ゲーム状態)     未実装   │
-│  ───────────────────────────────────────────────         │
-│  入力: パース済み構造体 + マスターデータ                  │
-│  検証: ShipInfo, FleetSummary, PortSummary等の生成       │
-│                                                         │
-│  Layer 3: Logic (判定・計算)                    部分実装   │
-│  ───────────────────────────────────────────────         │
-│  入力: ゲーム状態                                        │
-│  検証: 遠征条件判定、任務条件判定、戦果計算、             │
-│        任務進捗リセット、ダメージ計算                     │
-│                                                         │
-│  Layer 4: Integration (API→状態更新→イベント)    未実装   │
-│  ───────────────────────────────────────────────         │
-│  入力: 生APIログ列(出撃1回分等)                         │
-│  検証: 一連の状態遷移が正しいか                          │
-│                                                         │
-│  Layer 5: Frontend Utils (TS ユーティリティ)     ✅実装   │
-│  ───────────────────────────────────────────────         │
-│  入力: 各関数の引数                                      │
-│  検証: フォーマット、色判定、predeck URL生成              │
-│                                                         │
-└─────────────────────────────────────────────────────────┘
-```
-
----
-
-## APIエンドポイント完全リスト (75種)
-
-生ログ8,164件(3月以降)から抽出。全エンドポイントの処理状況・テスト状況を明記。
-
-### A. 処理済み＋テスト済み ✅
-
-コード内で `process_api()` がハンドルし、デシリアライゼーションテストが存在するAPI。
-
-#### 基本API (15個)
-
-| # | エンドポイント | DTO | テスト | 処理内容 |
-|---|--------------|-----|-------|---------|
-| A1 | `api_start2/getData` | `ApiStart2` | a01 | マスターデータ |
-| A2 | `api_port/port` | `ApiPort` | a02 | 母港 |
-| A3 | `api_get_member/slot_item` | `Vec<PlayerSlotItemApi>` | a03 | 装備リスト |
-| A4 | `api_get_member/require_info` | Value→`api_slot_item` | a04 | 装備リスト(抽出) |
-| A5 | `api_get_member/questlist` | `ApiQuestListResponse` | a05 | 任務リスト |
-| A6 | `api_get_member/ship3` | `ApiShip3Response` | a06 | 艦船更新 |
-| A7 | `api_req_hensei/change` | request_body | a07 | 編成変更 |
-| A8 | `api_req_hensei/preset_select` | `ApiHenseiPresetSelectResponse` | a08 | プリセット読込 |
-| A9 | `api_req_kousyou/remodel_slot` | `ApiRemodelSlotResponse` | a09 | 装備改修 |
-| A10 | `api_req_quest/start` | request_body | a10 | 任務受諾 |
-| A11 | `api_req_quest/stop` | request_body | a10 | 任務放棄 |
-| A12 | `api_req_quest/clearitemget` | Value→`api_bounus` | a12 | 任務完了 |
-| A13 | `api_req_practice/battle_result` | `ApiExerciseResultResponse` | a13 | 演習結果 |
-| A14 | `api_req_kaisou/slot_deprive` | `ApiSlotDepriveResponse` | a14 | 装備移動 |
-| A15 | `api_req_ranking/mxltvkpyuklh` | `ApiRankingResponse` | a15 | ランキング暗号解読 |
-
-#### 戦闘系 — 昼戦 (12個、DTO: `ApiBattleResponse`)
-
-| # | エンドポイント | fixture有無 | テスト |
-|---|--------------|-----------|-------|
-| A16 | `api_req_sortie/battle` | ✅ | a16 |
-| A17 | `api_req_sortie/airbattle` | ✅ | a17 |
-| A18 | `api_req_sortie/ld_airbattle` | ✅ | a18 |
-| A19-A27 | `api_req_sortie/ld_shooting`, `night_to_day`, `combined_battle/*` | (未取得) | — |
+# テスト構成
+
+最終照合: 2026-12-28 / v0.6.0
+
+自動テストは「保存済みの API 応答と純粋な判定ロジック」を対象にする。ゲームの操作は自動化しない。実ゲーム・WebView 描画・プロキシ通信・OS フック・Google Drive の実接続は自動テストの対象外で、手動確認する。
+
+本書の件数は v0.6.0 のソースを静的に数えた値である（数え方は 2 章）。2026-12-28 の実行結果は [usability.md](usability.md) の「結果」にある。
+
+## 1. 実行方法
+
+| コマンド | 内容 |
+|---|---|
+| `npm test` | `vitest run && cd src-tauri && cargo check && cargo test`（`package.json`） |
+| `npx vitest run` | フロントエンドのみ。対象は `src/**/*.test.ts`（`vitest.config.ts`。`REF/` と `node_modules/` は除外） |
+| `npx tsc --noEmit` | 型チェック（`npm run build` は `tsc && vite build`） |
+| `cd src-tauri && cargo test` | Rust のみ。`cargo test api::tests` のようにモジュール指定可 |
+| `node --test scripts/offline/akashi-bonus.test.mjs` | 装備ボーナス表コンパイラのテスト（`node:test`） |
+| `node scripts/offline/verify-*.mjs` | オフライン検証スクリプト（5 章） |
+
+CI（`.github/workflows/release.yml`）はリリースビルドだけで、テストは実行しない。
+
+## 2. 件数の数え方
+
+- Rust: `src-tauri/src` 以下の `#[test]` と `#[tokio::test]` の出現数。`grep -rh "#\[test\]\|#\[tokio::test\]" src-tauri/src --include=*.rs | wc -l`
+- Vitest: `src/**/*.test.ts` の行頭 `it(` / `test(` の出現数。
+- どちらも静的な数で、`cfg` で無効になるテスト（Windows 専用など）や `it.each` の展開は反映しない。実行時の件数とは一致しない場合がある。
+
+| 対象 | 件数 |
+|---|---|
+| Rust | 351 |
+| Vitest | 96 |
+| `node:test`（`akashi-bonus.test.mjs`） | 6 |
+
+`src-tauri/tests/` には `fixtures/` だけがあり、結合テスト用の `.rs` は無い。Rust のテストはすべて `src/` 内のユニットテストである。
+
+## 3. Rust テストの配置
+
+| ファイル | 件数 | 対象 |
+|---|---|---|
+| `api/tests.rs` | 84 | フィクスチャからの DTO 変換、状態更新、出撃シーケンス（7-2 / 7-5 のゲージ、複数戦闘）、`get_material`、`extract_senka_from_clearitemget` |
+| `ui_event/tests.rs` | 63 | 画面座標 → UI イベントの対応 |
+| `game_window/tests.rs` | 14 | ブラウザ識別、ウィンドウサイズとズーム、ポップアップ URL 判定 |
+| `ship_selector.rs` | 13 | 艦選択画面の認識 |
+| `map_layout.rs` | 12 | マップ配置の生成 |
+| `mouse_hook.rs` | 12 | クリック追跡・画面遷移 |
+| `api/formation.rs` | 11 | 陣形記憶・ヒント位置 |
+| `nozaki_timer.rs` | 11 | Cond・給糧・泊地修理タイマー |
+| `sortie_quest/tests.rs` | 10 | 出撃任務・推奨編成 |
+| `cookie.rs` | 9 | DMM Cookie の抽出・復元パラメータ |
+| `equipment_bonus.rs` | 8 | 装備ボーナス表示 |
+| `api/screen.rs` | 7 | API からの画面推定、艦隊タブの引き継ぎ |
+| `api/battle/tests.rs` | 13 | 退避艦の解決、大破の判定（退避・第2旗艦・ダメコン・連合艦隊）、ゲージ暫定値 |
+| `battle_log/parser/tests.rs` | 7 | 戦闘後の HP（随伴艦・航空戦 2 回目・ダメコン）。うち 2 件は実記録との照合で `--ignored` |
+| `window_layout.rs` | 5 | 窓の復元（画面外・最小化・倍率の違うモニター） |
+| `minimap_window.rs` | 4 | 初期位置がボタンと数字を隠さないこと、範囲の制限、旧設定の引き継ぎ |
+| `window_toggle.rs` | 4 | 開く・前に出す・閉じるの判断、前回のタブ |
+| `api/battle_info.rs` / `ca.rs` / `game_window/webview_diagnostics.rs` / `improvement/mod.rs` / `practice_alert.rs` / `senka/tests.rs` | 各 5 | 各モジュールの判定 |
+| `equipment_bonus_tests.rs` / `equipment_selector.rs` | 各 4 | 装備ボーナス規則、装備選択の並び |
+| `expedition/mod.rs` / `game_window/screenshot.rs` | 各 3 | 遠征判定、スクリーンショット設定 |
+| `api/parse.rs` / `battle_log/mod.rs` / `battle_log/raw.rs` / `diagnostics.rs` | 各 2 | mapinfo・難易度選択のパース、ログ |
+| `api/fleet.rs` | 2 | 遠征情報の引き継ぎ、帰投時刻の反映 |
+| `api/dispatch.rs` / `api/dto/battle.rs` / `control_bar.rs` / `overlay.rs` / `commands.rs` / `events.rs` / `log_io.rs` / `proxy/mod.rs` / `sensitive.rs` / `settings.rs` | 各 1 | 改修時の在庫更新、煙幕種別、遠征情報の引き継ぎ、編成共有 URL の検証、イベント名の同期、flush、ポートのフォールバック、秘匿キー、設定既定値 |
+
+テストの無い基盤モジュール: `lib.rs`（起動手順）、`api/mod.rs`（`ApiDispatcher`）、`api/port.rs` と `api/ship.rs`（`api/tests.rs` から間接的に検証）、`api/quest.rs`、`api/air_corps.rs`、`api/minimap.rs`、`action_log.rs`（`log_io` のテストから間接的に使用）、`migration.rs`、`window_toggle.rs`、`overlay.rs`、`commands/cache.rs`、`drive_sync/`、`battle_log/parser.rs` と `storage.rs`、`quest_progress/`。
+
+### 環境に依存するテスト
+
+- `ship_selector.rs` のテストには、リポジトリ外のファイル（`.offline-client/` 以下、`%LOCALAPPDATA%/com.eo.kancolle-browser/local` 以下のテンプレートや保存済みスクリーンショット）を読むものがある。それらが無い環境での挙動（スキップか失敗か）は未確認。
+- `events.rs` のテストは `CLICK_SCREENSHOT` を参照するが、この定数は `#[cfg(debug_assertions)]` 付きで定義されている。
+- 一時ディレクトリ（`std::env::temp_dir()`）に書くテスト: `log_io`、`battle_log/raw.rs`、`battle_log/mod.rs`。
+
+## 4. フロントエンドのテスト
+
+| ファイル | 件数 | 対象 |
+|---|---|---|
+| `src/utils/format.test.ts` | 25 | 時間・数値の表示変換 |
+| `src/utils/color.test.ts` | 20 | HP・Cond の色 |
+| `src/components/event/EventTab.test.ts` | 10 | イベント編成データの適用 |
+| `src/utils/mapLayout.test.ts` | 9 | マップ配置 |
+| `src/utils/ownedFormation.test.ts` | 9 | 所持装備への編成の当てはめ |
+| `src/utils/typeGroups.test.ts` | 8 | 絞り込みボタンのまとめ方 |
+| `src/utils/text.test.ts` | 4 | 名前検索 |
+| `src/hooks/hooks.test.ts` | 5 | 管理タブと UI 倍率の値の検査 |
+| `src/utils/gameClientOrdering.test.ts` | 4 | ゲームクライアントと同じ並び順 |
+| `src/components/improvement/ImprovementTab.test.ts` | 2 | 改修表示ロジック |
+
+React コンポーネントの描画、Tauri イベントの購読・解除、invoke の呼び出し回数を確認するテストは無い。`src/diagnostics.ts`（ログ転送・秘匿）のテストも無い。
+
+## 5. scripts の検証スクリプト
+
+`scripts/offline/` はゲームクライアントを隔離環境で解析・再生するためのツール群で、その中に検証用のスクリプトがある。いずれも `npm test` には含まれず、手で実行する。
+
+| スクリプト | 方式 | 確認内容 | 前提 |
+|---|---|---|---|
+| `akashi-bonus.test.mjs` | `node:test` | 装備ボーナス表のコンパイル（`akashi-bonus.mjs::compilePage`） | なし |
+| `verify-cond-overlay.mjs` | `node:assert` + `node:vm` | 本番のオーバーレイ用スクリプトを最小 DOM で実行して Cond 表示を検証 | 未確認（読み込むファイルは冒頭 14 行より後で指定） |
+| `verify-overlay-continuity.mjs` | 同上 | オーバーレイ表示の連続性 | 同上 |
+| `verify-ordering.mjs` | 同上 | `src/utils/gameClientOrdering.ts` をゲームクライアントの元モジュールと突き合わせる | `.offline-client/decoder-bootstrap.js`、`.offline-client/original-modules.json` |
+| `verify-server.mjs` | `node:assert` + 子プロセス | `scripts/offline/server.mjs` をポート 19481 で起動し、応答ヘッダ（CSP など）を検証 | `server.mjs` が配信する素材 |
+
+`scripts/` 直下のデータ整備スクリプト（`audit-akashi-improvements.mjs`、`sync-improvements-from-akashi.mjs`、`report-improvement-cost-diff.mjs` など）は検証ではなくデータ生成・監査用。一覧は [../CODEMAPS/architecture.md](../CODEMAPS/architecture.md)。
 
-#### 戦闘系 — 夜戦 (6個、DTO: `ApiBattleResponse`)
+### 画面の検査（`scripts/ui-check/`）
 
-| # | エンドポイント | fixture有無 | テスト |
-|---|--------------|-----------|-------|
-| A28 | `api_req_battle_midnight/battle` | ✅ | a28 |
-| A29 | `api_req_battle_midnight/sp_midnight` | ✅ | a29 |
-| A30-A33 | `api_req_combined_battle/*` | (未取得) | — |
-
-#### 戦闘結果・マップ
-
-| # | エンドポイント | DTO | テスト |
-|---|--------------|-----|-------|
-| A34 | `api_req_sortie/battleresult` | `ApiBattleResultResponse` | a34 |
-| A35 | `api_req_combined_battle/battleresult` | (未取得) | — |
-| A36 | `api_req_map/start` | Value (BattleLogger) | a36 |
-| A37 | `api_req_map/next` | `ApiMapNextResponse` | a37 |
-
----
-
-### B. 処理済み＋テスト済み ✅ (新規実装)
-
-今回のTDDセッションで実装されたAPI。プロキシ傍受時に自動的に状態更新される。
-
-#### 艦船/装備 状態更新
-
-| # | エンドポイント | DTO / ParsedApi | テスト | 処理内容 |
-|---|--------------|----------------|-------|---------|
-| B1 | `api_req_hokyu/charge` | `ApiChargeResponse` | b01 | 補給→燃料/弾薬更新+fleet-updated |
-| B2 | `api_get_member/ship_deck` | `ApiShip3Response`(再利用) | b02 | 艦船+艦隊更新(ship3と同構造) |
-| B3 | `api_req_kaisou/powerup` | `ApiPowerupResponse` | b03 | 近代化改修→艦船+艦隊更新 |
-| B4 | `api_req_kaisou/slot_exchange_index` | `ApiSlotExchangeResponse` | b04 | 装備入替→艦船更新 |
-| B5 | `api_req_kousyou/getship` | `ApiGetShipResponse` | b05 | 建造完了→新艦+装備追加 |
-
-#### 削除操作
-
-| # | エンドポイント | ParsedApi | テスト | 処理内容 |
-|---|--------------|----------|-------|---------|
-| B6 | `api_req_kousyou/destroyitem2` | `DestroyItem2{item_ids}` | b06 | 装備廃棄→slotitems除去 |
-| B7 | `api_req_kousyou/destroyship` | `DestroyShip{ship_id}` | b07 | 解体→ships/fleets除去 |
-| B8 | `api_req_kousyou/createitem` | `ApiCreateItemResponse` | b08 | 開発→装備追加 |
-
-#### リソース/情報更新
-
-| # | エンドポイント | DTO | テスト | 処理内容 |
-|---|--------------|-----|-------|---------|
-| B9 | `api_get_member/material` | `Vec<Material>` | b09 | 資材8種更新→port-data再emit |
-| B10 | `api_get_member/ndock` | `Vec<RepairDock>` | b10 | 入渠ドック更新→port-data再emit |
-| B11 | `api_get_member/deck` | `Vec<Fleet>` | b11 | 艦隊更新→fleet-updated |
-| B12 | `api_req_mission/result` | `ApiMissionResultResponse` | b12 | 遠征結果(ログ) |
-
-#### 演習戦闘
-
-| # | エンドポイント | DTO | テスト | 処理内容 |
-|---|--------------|-----|-------|---------|
-| B13a | `api_req_practice/battle` | `ApiBattleResponse` | b13 | Battle variantに統合 |
-| B13b | `api_req_practice/midnight_battle` | `ApiBattleResponse` | b13 | Battle variantに統合 |
-
-#### ログのみ (状態は後続APIで更新)
-
-| # | エンドポイント | ParsedApi | テスト | 備考 |
-|---|--------------|----------|-------|------|
-| B14a | `api_req_kaisou/slotset` | LogOnly | b14 | ship3で更新 |
-| B14b | `api_req_kaisou/slotset_ex` | LogOnly | b14 | ship3で更新 |
-| B14c | `api_req_kaisou/unsetslot_all` | LogOnly | b14 | ship3で更新 |
-| B14d | `api_req_kaisou/preset_slot_select` | LogOnly | b14 | ship3で更新 |
-| B14e | `api_req_kaisou/remodeling` | LogOnly | b14 | portで更新 |
-| B14f | `api_req_kousyou/createship` | LogOnly | b14 | getshipで更新 |
-| B14g | `api_req_kousyou/createship_speedchange` | LogOnly | b14 | getshipで更新 |
-| B14h | `api_req_mission/start` | LogOnly | b14 | portで更新 |
-| B14i | `api_get_member/mapinfo` | LogOnly | b14 | 情報のみ |
-
----
-
-### C. 未処理 — 状態影響なし/軽微 ℹ️
-
-ゲーム状態に直接影響しない参照系API。サンプル取得済み、テスト優先度低。
-
-| # | エンドポイント | 件数 | fixture | 備考 |
-|---|--------------|------|---------|------|
-| C1 | `api_get_member/preset_deck` | 295 | ✅ | プリセット一覧 |
-| C2 | `api_req_kaisou/can_preset_slot_select` | 264 | ✅ | 装備プリセット可否 |
-| C3 | `api_get_member/chart_additional_info` | 250 | ✅ | 戦績画面 |
-| C4 | `api_get_member/useitem` | 184 | ✅ | 消費アイテム |
-| C5 | `api_start2/get_option_setting` | 161 | ✅ | ゲーム設定 |
-| C6-C29 | その他21エンドポイント | — | ✅ | 全fixture取得済み |
-
----
-
-## 実装済みテスト一覧 (53テスト)
-
-### Suite 1: APIデシリアライゼーション (実装済み ✅)
-
-```
-cargo test --lib api::tests     # 53テスト, 0.19秒
-```
-
-#### A群テスト (39テスト)
-
-| モジュール | テスト数 | 検証内容 |
-|-----------|---------|---------|
-| a01_start2 | 1 | マスターデータ(艦船1674+, 装備721+, 艦種22+, 任務63+) |
-| a02_port | 2 | 母港パース + get_material ヘルパー |
-| a03_slot_item | 1 | 装備インスタンスリスト(3000+件) |
-| a04_require_info | 1 | require_info→slot_item抽出 |
-| a05_questlist | 1 | 任務リスト構造(api_no/state/title/category) |
-| a06_ship3 | 1 | 艦船+艦隊データ(型付きDTO) |
-| a07_hensei_change | 1 | 編成変更request_body(fleet_id/ship_idx/ship_id) |
-| a08_preset_select | 2 | プリセット艦隊(api_id/api_ship直接アクセス) |
-| a09_remodel_slot | 2 | 装備改修(レスポンス+リクエスト) |
-| a10_quest_start_stop | 2 | 任務受諾/放棄(quest_id) |
-| a12_quest_clearitemget | 2 | 任務完了+戦果ボーナス抽出(extract_senka_from_clearitemget) |
-| a13_practice_result | 1 | 演習結果(型付きDTO: api_win_rank/api_get_exp) |
-| a14_slot_deprive | 1 | 装備移動(型付きDTO: api_set_ship/api_unset_ship) |
-| a15_ranking | 1 | ランキング(型付きDTO: 暗号化フィールド) |
-| a16_sortie_battle | 2 | 昼戦(陣形/HP/砲撃構造) |
-| a17_airbattle | 1 | 航空戦(api_kouku/stage1) |
-| a18_ld_airbattle | 1 | 長距離空襲 |
-| a28_midnight_battle | 1 | 夜戦(api_hougeki) |
-| a29_sp_midnight | 1 | 開幕夜戦 |
-| a34_battleresult | 3 | 戦闘結果(ランク/MVP/ドロップ/敵情報) |
-| a36_map_start | 2 | 出撃開始(リクエスト+レスポンス) |
-| a37_map_next | 1 | マス進行(api_no/event_id/color_no) |
-| cross_cutting | 5 | 全戦闘DTO互換性, 全fixture api_result, 演習, エッジケース |
-
-#### B群テスト (14テスト)
-
-| モジュール | テスト数 | 検証内容 |
-|-----------|---------|---------|
-| b01_charge | 3 | 補給DTO(艦船/資材/全艦バリデーション) |
-| b02_ship_deck | 1 | ship_deck→ApiShip3Response互換 |
-| b03_powerup | 1 | 近代化改修(api_ship/powerup_flag) |
-| b04_slot_exchange | 1 | 装備入替(api_ship_data) |
-| b05_getship | 1 | 建造完了(api_ship/api_ship_id) |
-| b06_destroyitem2 | 1 | 装備廃棄request(api_slotitem_ids) |
-| b07_destroyship | 1 | 解体request(api_ship_id) |
-| b08_createitem | 1 | 開発(api_create_flag) |
-| b09_material | 1 | 資材8種(api_id 1-8) |
-| b10_ndock | 1 | 入渠ドック4基(api_id 1-4) |
-| b11_deck | 1 | 艦隊データ(api_id/api_ship) |
-| b12_mission_result | 1 | 遠征結果(api_clear_result) |
-| b13_practice_battles | 2 | 演習昼戦/夜戦のApiBattleResponse互換性 |
-| b14_log_only | 1 | ログのみ9エンドポイントのapi_result検証 |
-
----
-
-## DTO整理 (実施済み ✅)
-
-### ParsedApi enum 構成
-
-```rust
-enum ParsedApi {
-    // A群: 基本API (型付きDTO)
-    Start2(ApiStart2), Port(ApiPort), SlotItem(Vec<PlayerSlotItemApi>),
-    QuestList(ApiQuestListResponse), ExerciseResult(ApiExerciseResultResponse),
-    HenseiChange{..}, HenseiPresetSelect(ApiHenseiPresetSelectResponse),
-    RemodelSlot{..}, QuestStart{..}, QuestStop{..}, QuestClear{..},
-    Ship3(ApiShip3Response), SlotDeprive(ApiSlotDepriveResponse),
-    Ranking(ApiRankingResponse),
-
-    // A群: 戦闘API (Value — endpoint別3種DTOに分岐)
-    Battle(Value),
-
-    // B群: 状態更新API (型付きDTO)
-    Charge(ApiChargeResponse),
-    Powerup(ApiPowerupResponse), SlotExchange(ApiSlotExchangeResponse),
-    GetShip(ApiGetShipResponse),
-    DestroyItem2{item_ids}, DestroyShip{ship_id},
-    CreateItem(ApiCreateItemResponse),
-    MemberMaterial(Vec<Material>), MemberNDock(Vec<RepairDock>),
-    MemberDeck(Vec<Fleet>), MissionResult(ApiMissionResultResponse),
-
-    // B群: ログのみ
-    LogOnly,
-    Other,
-}
-```
-
-### DTOファイル配置
-
-```
-src-tauri/src/api/dto/
-├── mod.rs          # モジュールエクスポート
-├── battle.rs       # 戦闘系DTO (ApiBattleResponse, ApiBattleResultResponse, ApiMapNextResponse)
-├── member.rs       # 艦船/装備/任務系DTO (Ship3, SlotDeprive, Charge, Powerup, etc.)
-├── ranking.rs      # ランキングDTO (ApiRankingResponse, ApiRankingEntry)
-└── request.rs      # リクエストDTO (HenseiChangeReq, RemodelSlotReq, QuestReq)
-```
-
----
-
-## 未実装テストスイート (今後のTDDで実装)
-
-### Suite 2: データ変換
-
-| # | テスト名 | 検証ポイント |
-|---|---------|-------------|
-| 2.1 | build_ship_info | 各ステータス値(火力/雷装/対空/装甲/対潜/回避/索敵/運) |
-| 2.2 | extract_stat_value | 配列[0]が装備込み値 |
-| 2.3 | extract_slot_ids | -1=空スロット保持 |
-| 2.4 | collect_ship_marks | ダメコン/対潜/大発等フラグ |
-| 2.5-2.8 | PortSummary/FleetSummary/資材/ドック構築 | 名前解決, enrich |
-
-### Suite 3: 戦闘解析 (battle_log/parser.rs)
-
-| # | テスト名 | 検証ポイント |
-|---|---------|-------------|
-| 3.1-3.6 | HP計算/航空戦/陣形/敵艦隊 | ダメージ全フェーズ合算 |
-| 3.7-3.11 | MVP/ドロップ/勝利判定/大破 | 戦闘結果の正確な導出 |
-| 3.12-3.15 | 砲撃/雷撃/支援/基地航空 | 個別攻撃フェーズ |
-
-### Suite 4: 出撃記録 (battle_log/mod.rs)
-
-Integration fixture: `sequences/sortie_multi_battle/` (4戦闘の出撃シーケンス16ファイル)
-
-### Suite 5: 任務進捗 (quest_progress/mod.rs)
-
-| # | テスト名 | 検証ポイント |
-|---|---------|-------------|
-| 5.1-5.5 | リセット判定 | デイリー/ウィークリー/マンスリー/クォータリー/年跨ぎ |
-| 5.6-5.10 | 進捗管理 | インクリメント/上限/複数エリア/保存読込 |
-
-### Suite 6-10: 判定ロジック・フロントエンド
-
-遠征条件(18種), 出撃任務(10種), 戦果計算, 編成変更, FE Utils
-
----
-
-## テストフィクスチャ管理
-
-### ディレクトリ構造
+DMM につながない隔離起動で実際のアプリを動かし、記録済みの API 応答と画面を再生して検査する。ゲームへの入力は送らない。使い方と検査の一覧は `scripts/ui-check/README.md`。
+
+## 6. フィクスチャ
 
 ```
 src-tauri/tests/fixtures/
-├── samples/                     # 全75エンドポイントの最新生ログ(サニタイズ済)
-│   └── (75 JSON files)
-└── sequences/                   # 統合テスト用シーケンス
-    └── sortie_multi_battle/     # 4戦闘(昼×3+昼夜×1)の出撃 (16 files)
+├── samples/       エンドポイント単位の応答（75 ファイル）
+└── sequences/     順序を持つ API 列
+    ├── sortie_7-2_gauge1/   _meta.json と mapinfo.json のみ（出撃データなし）
+    ├── sortie_7-2_gauge2/   map_start 〜 port（15 ファイル）+ mapinfo.json
+    ├── sortie_7-5_gauge1/, sortie_7-5_gauge2/, sortie_7-5_gauge3/
+    └── sortie_multi_battle/
 ```
 
-### サニタイズ済み項目
+- 形式: `{ "endpoint", "request_body", "response_body" }`。raw API ログ（[diagnostics.md](./diagnostics.md) 5 章）から必要なキーだけ残したもの。
+- 追加手順: raw API 保存を必要な間だけ ON にして再現 → `sync/raw_api/` から対象を選ぶ → 秘密値と個人情報（`api_token`、会員 ID、提督名、コメントなど）を除去 → `samples/` か、時系列順に番号を付けて `sequences/` へ → パース結果・状態更新・最終状態を検証するテストを足す。秘匿対象キーの基準は `src/sensitive-keys.json`。
+- API を追加するときは、パース成功だけでなく `GameStateInner` の更新結果と後続 API との整合まで検証する。
 
-- `api_token`, `api_verno` → 削除
-- `api_nickname` → "TestAdmiral"
-- `api_member_id` → 0
-- `api_comment`, `api_comment_id`, `api_nickname_id` → "0"
+## 7. 手動確認が必要な範囲
 
-### fixture更新方法
+- Windows WebView2 / macOS WKWebView でのログインと Cookie 保持
+- CA 証明書の導入とプロキシ起動、ポート 19080 が使用中のときのフォールバック
+- ゲームのズームごとのクリック座標、cond・★ の位置（ミニマップと陣形の枠は `scripts/ui-check` で検査する）
+- スクリーンショット保存先と OS ダイアログ
+- Google OAuth、初回同期、競合解決、ログアウト
+- イベント海域での陣形・基地航空隊・ゲージ表示
 
-1. アプリで `raw_api` を有効化してプレイ
-2. `sync/raw_api/` から最新ログを取得（3月以前のログは削除済み）
-3. サニタイズスクリプトで機密情報除去
-4. `tests/fixtures/samples/` に配置
+## 8. 未整備の範囲
 
----
-
-## テスト実行
-
-```bash
-# 全テスト (Rust 135 + vitest 45) — npm test に統合済み
-npm test          # = vitest run && cargo check && cargo test
-
-# Rust のみ
-cargo test --lib
-
-# 特定グループのみ
-cargo test --lib api::tests::a01    # マスターデータ
-cargo test --lib api::tests::b01    # 補給
-cargo test --lib api::tests::cross  # 横断テスト
-
-# フロントエンドのみ
-npx vitest run
-```
-
----
-
-## 開発ワークフロー
-
-今後の機能追加・バグ修正は **/tdd** でテストファーストで実施:
-
-```
-1. /tdd で新機能のテストを先に書く (RED)
-2. 実装して通す (GREEN)
-3. リファクタ (REFACTOR)
-4. 既存53テストも全て通ることを確認 → リグレッションなし
-```
-
-## テストデータ構築パターン
-
-### Private フィールドを持つ構造体
-
-`Material` 等の `#[serde(flatten)]` で private `_extra` フィールドを持つ構造体は、テストモジュール外からリテラル構築できない。
-
-```rust
-// NG: private フィールドがあるため外部モジュールからは構築不可
-let m = models::Material { api_id: 1, api_value: 100, _extra: ... };
-
-// OK: serde_json::from_value で構築
-let materials: Vec<models::Material> = serde_json::from_value(serde_json::json!([
-    {"api_id": 1, "api_value": 100},
-    {"api_id": 2, "api_value": 200}
-])).unwrap();
-```
-
-ヘルパー関数 (`get_material`) は `api/mod.rs` に配置し、アプリロジックとテストの両方からアクセス可能にする。
-
-### Rustの型推論補助
-
-複雑なイテレータチェーンやチャネル操作では、コンパイラの局所型推論が限界に達する場合がある:
-
-```rust
-// HashMap::iter() のクロージャに型注釈
-.iter().map(|(k, v): (&i32, &String)| { ... })
-
-// チャネル送信の型注釈
-let _: Result<(), _> = tx.send(value);
-```
-
-## 成功基準
-
-- **カバレッジ**: データ変換・判定ロジックの80%以上 (現在Layer 1完了)
-- **リグレッション検出**: 既知バグケースをテストに追加し再発防止
-- **実行速度**: 全テスト30秒以内 (現在0.2秒)
-- **メンテナンス性**: 新API対応時にfixtureを追加するだけでテスト拡張可能
+- プロキシで受けた応答が raw 保存・状態反映・emit まで通ることを確認する結合テストは無い。`ApiDispatcher` の FIFO 動作を直接検証するテストも無い（旧資料は「FIFO 搬送は単体テスト済み」としていたが、現行ソースに該当するテストは見つからない）。
+- `process_port` 以降の emit 内容（イベント名・ペイロード）を検証するテストは無い。`AppHandle` を必要とする処理はテストから呼べない構造になっている。
+- Drive 同期、データディレクトリ移行（`migration.rs`）のテストは無い。
+- カバレッジは計測していない。

@@ -107,7 +107,7 @@
   appearance: none;
   width: 14px;
   height: 14px;
-  background: #4a90e2;
+  background: #e94560;
   border-radius: 50%;
   cursor: pointer;
   border: 1px solid #1a4080;
@@ -117,7 +117,7 @@
 .kantai-zoom-slider::-moz-range-thumb {
   width: 14px;
   height: 14px;
-  background: #4a90e2;
+  background: #e94560;
   border-radius: 50%;
   cursor: pointer;
   border: 1px solid #1a4080;

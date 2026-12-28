@@ -81,7 +81,8 @@ export function ExpeditionChecker({
       {currentExpedition && currentExpedition.return_time > 0 && (
         <div className="expedition-timer">
           <span className="expedition-timer-remaining">
-            残り {formatRemaining(currentExpedition.return_time, now)}
+            {currentExpedition.return_time > now && "残り "}
+            {formatRemaining(currentExpedition.return_time, now)}
           </span>
           <span className="expedition-timer-eta">
             帰還 {new Date(currentExpedition.return_time).toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}

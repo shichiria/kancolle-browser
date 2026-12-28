@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <style>
 *, *::before, *::after { box-sizing: border-box; }
-html, body {
+html, body, #status-root {
   width: 100%;
   height: 100%;
   margin: 0;
@@ -12,19 +12,90 @@ html, body {
   background: transparent;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
+.timer-list {
+  position: absolute;
+  left: 400px;
+  top: 103px;
+  width: 220px;
+  height: 44px;
+  display: flex;
+  align-items: stretch;
+  gap: 4px;
+}
+.condition-layer {
+  position: absolute;
+  inset: 0;
+}
+.cond-badge {
+  position: absolute;
+  width: 58px;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  background: rgba(31, 53, 57, 0.94);
+  border: 2px solid #9ed5d1;
+  border-radius: 12px;
+  box-shadow: 0 2px 7px rgba(0, 0, 0, 0.72);
+  font-size: 11px;
+  font-weight: 900;
+  line-height: 20px;
+  text-shadow: 0 1px 2px #000;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.cond-badge.sparkle {
+  color: #fff4c2;
+  background: rgba(117, 76, 8, 0.96);
+  border-color: #ffd45e;
+}
+.cond-badge.tired {
+  color: #fff1a8;
+  background: rgba(102, 75, 5, 0.96);
+  border-color: #e7bd35;
+}
+.cond-badge.red {
+  color: #ffe5e5;
+  background: rgba(112, 25, 25, 0.96);
+  border-color: #ff7979;
+}
+.cond-badge.candidate {
+  width: 20px;
+  height: 18px;
+  border-width: 1px;
+  border-radius: 9px;
+  /* The marker starts 1px to the right: keep the shadow under the badge. */
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
+  font-size: 11px;
+  line-height: 16px;
+}
+.cond-badge.candidate.three-digit {
+  font-size: 10px;
+  letter-spacing: -0.5px;
+}
 .timer {
-  width: 100%;
-  height: 100%;
+  width: 108px;
+  height: 44px;
+  flex: 0 0 108px;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   color: #e8f5e9;
-  background: linear-gradient(180deg, rgba(20, 74, 63, 0.97), rgba(8, 43, 39, 0.97));
   border: 2px solid #63d6b5;
   border-radius: 7px;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.68), inset 0 0 9px rgba(99, 214, 181, 0.14);
   text-shadow: 0 1px 2px #000;
+}
+.timer.supply {
+  background: linear-gradient(180deg, rgba(20, 74, 63, 0.97), rgba(8, 43, 39, 0.97));
+}
+.timer.repair {
+  color: #e5f7ff;
+  background: linear-gradient(180deg, rgba(22, 73, 96, 0.97), rgba(8, 42, 61, 0.97));
+  border-color: #67c8ec;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.68), inset 0 0 9px rgba(103, 200, 236, 0.16);
 }
 .timer.ready {
   color: #fff3cd;
@@ -37,9 +108,12 @@ html, body {
   50% { filter: brightness(1.2); }
 }
 .title {
+  max-width: 102px;
+  overflow: hidden;
   font-size: 10px;
   font-weight: 800;
-  line-height: 13px;
+  line-height: 14px;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 .value {
@@ -59,39 +133,173 @@ html, body {
 </style>
 </head>
 <body>
-<div id="timer-root"></div>
+<div id="status-root"></div>
 <script>
 (function() {
-  var root = document.getElementById("timer-root");
-  var timerData = null;
+  var root = document.getElementById("status-root");
+  var timerData = [];
+  var condData = [];
+  var candidateCondData = [];
+  var candidateDeadline = 0;
+  var fleetDeadline = 0;
+  var timerElements = [];
   var intervalId = null;
+  var renderedStatus = null;
+  // All positions are game-canvas pixels (1200x720) measured on the original
+  // client's display tree; see docs/SPEC/overlay.md "認識結果バッジの配置".
+  // Fleet card banner: x 424..664 (+513 per column), y 216..276 (+168 per row).
+  // The badge sits 2px inside its top-right corner.
+  var condPositions = [
+    [604, 218], [1117, 218],
+    [604, 386], [1117, 386],
+    [604, 554], [1117, 554]
+  ];
+  var candidateCondPositions = Array.from({ length: 10 }, function(_, index) {
+    // Ship list row: the paper starts at x 538 (536..537 is the panel's gold
+    // edge) and the in-fleet marker at x 559, centred on y 243 + 43 * row.
+    // 538..558 leaves 1px before the marker and never reaches the name.
+    return [538, 234 + index * 43];
+  });
 
-  function render() {
-    if (!timerData) return;
-    var remaining = Math.max(0, timerData.deadline_ms - Date.now());
-    var seconds = Math.ceil(remaining / 1000);
-    var ready = seconds <= 0;
-    var value;
-    if (ready) {
-      value = "\u6BCD\u6E2F\u66F4\u65B0\u5F85\u3061";
-    } else {
-      var minutes = Math.floor(seconds / 60);
-      var rest = seconds % 60;
-      value = String(minutes).padStart(2, "0") + ":" + String(rest).padStart(2, "0");
-    }
-    root.innerHTML =
-      '<div class="timer' + (ready ? ' ready' : '') + '">' +
-        '<div class="title">' + timerData.ship_name + ' \u7D66\u7CE7 COND+' +
-          timerData.recovery + '</div>' +
-        '<div class="value">' + value + '</div>' +
-      '</div>';
+  function buildCards() {
+    var list = document.createElement("div");
+    list.className = "timer-list";
+    timerElements = timerData.map(function(data) {
+      var card = document.createElement("div");
+      card.className = "timer " + data.kind;
+      var title = document.createElement("div");
+      title.className = "title";
+      title.textContent = data.ship_name + " " + data.effect;
+      var value = document.createElement("div");
+      value.className = "value";
+      card.appendChild(title);
+      card.appendChild(value);
+      list.appendChild(card);
+      return { card: card, value: value };
+    });
+    var previous = root.querySelector(".timer-list");
+    if (previous) previous.remove();
+    root.appendChild(list);
   }
 
-  window.showNozakiTimer = function(data) {
-    timerData = data;
-    if (intervalId) clearInterval(intervalId);
+  function condClass(value) {
+    if (value >= 50) return "sparkle";
+    if (value < 30) return "red";
+    if (value < 40) return "tired";
+    return "normal";
+  }
+
+  function buildConditions() {
+    root.querySelectorAll(".condition-layer").forEach(function(previous) {
+      previous.remove();
+    });
+    var layer = document.createElement("div");
+    layer.className = "condition-layer";
+    condData.slice(0, 6).forEach(function(value, index) {
+      var position = condPositions[index];
+      if (!position) return;
+      var badge = document.createElement("div");
+      badge.className = "cond-badge " + condClass(value);
+      badge.style.left = position[0] + "px";
+      badge.style.top = position[1] + "px";
+      badge.textContent = "Cond " + value;
+      layer.appendChild(badge);
+    });
+    root.appendChild(layer);
+
+    var candidateLayer = document.createElement("div");
+    candidateLayer.className = "condition-layer";
+    candidateCondData.slice(0, 10).forEach(function(value, index) {
+      var position = candidateCondPositions[index];
+      var badge = document.createElement("div");
+      badge.className = "cond-badge candidate " + condClass(value) +
+        (String(value).length > 2 ? " three-digit" : "");
+      badge.style.left = position[0] + "px";
+      badge.style.top = position[1] + "px";
+      badge.textContent = String(value);
+      badge.title = "COND " + value;
+      badge.setAttribute('aria-label', 'COND ' + value);
+      candidateLayer.appendChild(badge);
+    });
+    root.appendChild(candidateLayer);
+  }
+
+  function render() {
+    timerData.forEach(function(data, index) {
+      var elements = timerElements[index];
+      if (!elements) return;
+      var remaining = Math.max(0, data.deadline_ms - Date.now());
+      var seconds = Math.ceil(remaining / 1000);
+      var ready = seconds <= 0;
+      var value;
+      if (ready) {
+        value = "母港更新待ち";
+      } else {
+        var minutes = Math.floor(seconds / 60);
+        var rest = seconds % 60;
+        value = String(minutes).padStart(2, "0") + ":" + String(rest).padStart(2, "0");
+      }
+      elements.card.classList.toggle("ready", ready);
+      elements.value.textContent = value;
+    });
+  }
+
+  window.showFleetStatus = function(timers, conditions, candidateConditions, verifiedFleet) {
+    timerData = Array.isArray(timers) ? timers.slice(0, 2) : [];
+    condData = Array.isArray(conditions) ? conditions.slice(0, 6) : [];
+    candidateCondData = Array.isArray(candidateConditions) ? candidateConditions.slice(0, 10) : [];
+    candidateDeadline = candidateCondData.length ? Date.now()+800 : 0;
+    fleetDeadline = verifiedFleet && condData.length ? Date.now()+800 : 0;
+    var status = JSON.stringify([timerData, condData, candidateCondData]);
+    if (status !== renderedStatus) {
+      buildCards();
+      buildConditions();
+      renderedStatus = status;
+    }
     render();
-    intervalId = setInterval(render, 250);
+    if (!intervalId) intervalId = setInterval(render, 250);
+  };
+  window.clearCandidateConditions = function() {
+    candidateCondData=[]; candidateDeadline=0; renderedStatus=null;
+    root.querySelectorAll('.cond-badge.candidate').forEach(function(node){node.remove();});
+  };
+  function clearFleetConditions() {
+    condData=[]; fleetDeadline=0; renderedStatus=null;
+    root.querySelectorAll('.cond-badge:not(.candidate)').forEach(function(node){node.remove();});
+  }
+  window.clearVisualConditions = function() {
+    window.clearCandidateConditions();
+    if(fleetDeadline) clearFleetConditions();
+    window.clearEquipmentBonusStars();
+  };
+  var bonusDeadline=0;
+  window.clearEquipmentBonusStars=function(){bonusDeadline=0;root.querySelectorAll('.equipment-bonus-star').forEach(function(node){node.remove();});};
+  window.showEquipmentBonusStars=function(stars){
+    window.clearEquipmentBonusStars();
+    if(!Array.isArray(stars))return;
+    stars.slice(0,10).forEach(function(star){
+      if(!Number.isInteger(star.row)||star.row<0||star.row>=10)return;
+      var badge=document.createElement('div');badge.className='equipment-bonus-star';badge.textContent='★';
+      var large=star.tier==='large';
+      badge.style.cssText='position:absolute;color:#ffdc65;background:rgba(30,28,20,.85);border:1px solid #d8ad43;border-radius:50%;width:22px;height:22px;line-height:22px;text-align:center;pointer-events:none;text-shadow:0 1px 2px #000';
+      badge.style.fontSize=large?'23px':'14px';badge.style.fontWeight=large?'900':'normal';
+      // Equipment list row: icon frame x 543..597, y 189..243 (+45 per row), so
+      // the icon centre is y 216 and the row centre y 217.5. The widest icon
+      // art starts at x 546.6; 523..545 stays clear of every icon.
+      badge.style.left='523px';badge.style.top=(206+45*star.row)+'px';
+      var label=large?'大★：同種の所持装備の最高補正スコアの80%以上':'小★：プラスの装備ボーナスあり';
+      if(Number.isInteger(star.score))label+='（補正合計 '+star.score+'）';
+      if(star.reference)label+=' / '+star.reference;
+      badge.title=label;badge.setAttribute('aria-label',label);root.appendChild(badge);
+    });
+    bonusDeadline=stars.length?Date.now()+800:0;
+  };
+  setInterval(function(){if(bonusDeadline && Date.now()>bonusDeadline)window.clearEquipmentBonusStars();},100);
+  setInterval(function(){if(candidateDeadline && Date.now()>candidateDeadline)window.clearCandidateConditions();},100);
+  setInterval(function(){if(fleetDeadline && Date.now()>fleetDeadline)clearFleetConditions();},100);
+
+  window.showSupportTimers = function(timers) {
+    window.showFleetStatus(timers, condData, candidateCondData);
   };
 })();
 </script>

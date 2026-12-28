@@ -1,4 +1,4 @@
-use super::{battle_info, fleet, minimap, models, notify_sync, ship};
+use super::{battle_info, fleet, models, notify_sync, ship};
 use log::{error, info};
 use tauri::{AppHandle, Emitter};
 
@@ -7,8 +7,8 @@ pub(super) const MATERIAL_FUEL: i32 = 1;
 pub(super) const MATERIAL_AMMO: i32 = 2;
 pub(super) const MATERIAL_STEEL: i32 = 3;
 pub(super) const MATERIAL_BAUXITE: i32 = 4;
-pub(super) const MATERIAL_INSTANT_REPAIR: i32 = 5;
-pub(super) const MATERIAL_INSTANT_BUILD: i32 = 6;
+pub(super) const MATERIAL_INSTANT_BUILD: i32 = 5;
+pub(super) const MATERIAL_INSTANT_REPAIR: i32 = 6;
 pub(super) const MATERIAL_DEV_MATERIAL: i32 = 7;
 pub(super) const MATERIAL_IMPROVEMENT: i32 = 8;
 
@@ -30,6 +30,7 @@ pub(super) fn process_start2(state: &mut models::GameStateInner, api_data: &mode
             models::MasterShipInfo {
                 name: s.api_name.clone(),
                 stype: s.api_stype,
+                sort_id: s.api_sort_id,
             },
         );
     }
@@ -122,7 +123,9 @@ pub(super) fn process_port(
             crate::action_log::log("Event", "sortie-complete", &format!("id={}", record.id));
             let _ = app.emit(crate::events::SORTIE_COMPLETE, &summary);
         }
-        minimap::hide_minimap_overlay(app);
+        crate::minimap_window::clear(app);
+        super::formation::hide_formation_hint(app);
+        super::battle::publish_taiha_ships(app, Vec::new());
         battle_info::hide_battle_info_overlay(app);
     }
 
@@ -161,7 +164,7 @@ pub(super) fn process_port(
         state.profile.ships.len(),
         state.profile.slotitems.len(),
     );
-    crate::nozaki_timer::sync(app, state, true);
+    crate::nozaki_timer::sync(app, state, crate::nozaki_timer::SyncReason::PortRefresh);
 
     // Build enriched fleet summaries
     let fleets: Vec<models::FleetSummary> = api_data

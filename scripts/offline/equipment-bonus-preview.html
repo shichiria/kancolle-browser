@@ -1,0 +1,19 @@
+<!doctype html><html lang="ja"><meta charset="utf-8"><title>装備ボーナス★ 表示検証</title>
+<style>body{background:#17212a;color:#fff;font:14px sans-serif;margin:16px}select,button{padding:8px}#frame{position:relative;width:1200px;height:720px;transform-origin:top left}img,iframe{position:absolute;inset:0;width:1200px;height:720px;border:0}iframe{pointer-events:none}pre{white-space:pre-wrap}</style>
+<p>保存画像 ＋ Rustが判定した装備ボーナス★（オフライン検証・本番接続なし）</p>
+<select id="cases" aria-label="検証画像"></select><button id="pause">表示更新を停止（期限切れ検証）</button><pre id="state"></pre>
+<label><input type="checkbox" id="sizes">大小の表示見本（行1＝大、行2＝小。計算結果ではありません）</label>
+<div id="frame"><img id="game"><iframe id="overlay" src="/__offline/cond-overlay"></iframe></div>
+<script>
+let selected,paused=false;const frame=document.querySelector('#frame'),overlay=document.querySelector('#overlay');
+fetch('/__offline/equipment-bonus-replay.json').then(r=>r.json()).then(cases=>{
+  cases.sort((a,b)=>b.stars.length-a.stars.length);
+  cases.forEach((c,i)=>{const o=document.createElement('option');o.value=i;o.textContent='★ '+c.stars.length+' / '+c.file;document.querySelector('#cases').append(o);});
+  const show=()=>{selected=cases[document.querySelector('#cases').value];overlay.contentWindow.clearEquipmentBonusStars?.();document.querySelector('#game').src=selected.png;document.querySelector('#state').textContent=JSON.stringify({ship:selected.ship,slot:selected.slot,stars:selected.stars});};
+  document.querySelector('#cases').onchange=show;show();
+});
+document.querySelector('#pause').onclick=function(){paused=!paused;this.textContent=paused?'表示更新を再開':'表示更新を停止（期限切れ検証）';};
+setInterval(()=>{if(!paused&&selected)overlay.contentWindow.showEquipmentBonusStars?.(document.querySelector('#sizes').checked?[{row:0,tier:'large',score:10},{row:1,tier:'small',score:7}]:selected.stars);},200);
+function fit(){frame.style.transform='scale('+Math.max(.1,Math.min(1,(innerWidth-32)/1200,(innerHeight-frame.offsetTop-16)/720))+')';}
+window.onresize=fit;document.querySelector('#game').onload=fit;fit();
+</script></html>

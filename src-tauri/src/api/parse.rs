@@ -49,7 +49,11 @@ pub(super) enum ParsedApi {
     Charge(dto::member::ApiChargeResponse),
     Ranking(dto::ranking::ApiRankingResponse),
     // Category B: Ship/Equipment updates
-    Powerup(dto::member::ApiPowerupResponse),
+    Powerup {
+        data: Box<dto::member::ApiPowerupResponse>,
+        consumed: Vec<i32>,
+        keep_equipment: bool,
+    },
     SlotExchange(dto::member::ApiSlotExchangeResponse),
     GetShip(dto::member::ApiGetShipResponse),
     // Category B: Removal operations
@@ -57,7 +61,8 @@ pub(super) enum ParsedApi {
         item_ids: Vec<i32>,
     },
     DestroyShip {
-        ship_id: i32,
+        ship_ids: Vec<i32>,
+        keep_equipment: bool,
     },
     CreateItem(dto::member::ApiCreateItemResponse),
     // Category B: Resource/Info refreshes
@@ -120,6 +125,15 @@ where
             ParsedApi::Other
         }
     }
+}
+
+/// Comma-separated positive instance IDs from a request field.
+fn parse_id_list(value: &str) -> Vec<i32> {
+    value
+        .split(',')
+        .filter_map(|id| id.trim().parse().ok())
+        .filter(|id| *id > 0)
+        .collect()
 }
 
 pub(super) fn parse(endpoint: &str, json_str: &str, request_body: &str) -> ParsedApi {
@@ -325,7 +339,21 @@ pub(super) fn parse(endpoint: &str, json_str: &str, request_body: &str) -> Parse
         }
         "/kcsapi/api_req_kaisou/powerup" => {
             info!("Processing api_req_kaisou/powerup (modernization)");
-            parse_typed(json_str, "powerup", ParsedApi::Other, ParsedApi::Powerup)
+            let req = serde_urlencoded::from_str::<dto::member::PowerupReq>(request_body).ok();
+            let consumed = req
+                .as_ref()
+                .map(|req| parse_id_list(&req.api_id_items))
+                .unwrap_or_default();
+            // Unknown policy is treated as destroyed: a kept item then fails
+            // closed in the equipment picker instead of being listed wrongly.
+            let keep_equipment = req.and_then(|req| req.api_slot_dest_flag) == Some(0);
+            parse_typed(json_str, "powerup", ParsedApi::Other, |data| {
+                ParsedApi::Powerup {
+                    data: Box::new(data),
+                    consumed,
+                    keep_equipment,
+                }
+            })
         }
         "/kcsapi/api_req_kaisou/slot_exchange_index" => {
             info!("Processing api_req_kaisou/slot_exchange_index (swap equipment slots)");
@@ -356,16 +384,16 @@ pub(super) fn parse(endpoint: &str, json_str: &str, request_body: &str) -> Parse
         }
         "/kcsapi/api_req_kousyou/destroyship" => {
             info!("Processing api_req_kousyou/destroyship (scrap ship)");
-            let ship_id = serde_urlencoded::from_str::<dto::member::DestroyShipReq>(request_body)
-                .map(|req| {
-                    req.api_ship_id
-                        .split(',')
-                        .next()
-                        .and_then(|s| s.parse().ok())
-                        .unwrap_or(0)
-                })
-                .unwrap_or(0);
-            ParsedApi::DestroyShip { ship_id }
+            let req = serde_urlencoded::from_str::<dto::member::DestroyShipReq>(request_body).ok();
+            let ship_ids = req
+                .as_ref()
+                .map(|req| parse_id_list(&req.api_ship_id))
+                .unwrap_or_default();
+            let keep_equipment = req.and_then(|req| req.api_slot_dest_flag) == Some(0);
+            ParsedApi::DestroyShip {
+                ship_ids,
+                keep_equipment,
+            }
         }
         "/kcsapi/api_req_kousyou/createitem" => {
             info!("Processing api_req_kousyou/createitem (develop equipment)");

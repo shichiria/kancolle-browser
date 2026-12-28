@@ -15,7 +15,6 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter};
-use tokio::sync::oneshot;
 
 use crate::api;
 
@@ -381,6 +380,13 @@ fn load_or_generate_ca(
 // Proxy server
 // ---------------------------------------------------------------------------
 
+async fn bind_proxy_listener(preferred_port: u16) -> std::io::Result<tokio::net::TcpListener> {
+    match tokio::net::TcpListener::bind(("127.0.0.1", preferred_port)).await {
+        Ok(listener) => Ok(listener),
+        Err(_) => tokio::net::TcpListener::bind(("127.0.0.1", 0)).await,
+    }
+}
+
 /// Start the proxy server and return the port it's listening on.
 pub async fn start_proxy(
     app_handle: AppHandle,
@@ -392,43 +398,32 @@ pub async fn start_proxy(
     // Use a fixed port so WKWebView treats proxy as the same origin across restarts
     // (preserving cookies/sessions). Fall back to OS-assigned port if 19080 is in use.
     const PREFERRED_PORT: u16 = 19080;
-    let listener =
-        match tokio::net::TcpListener::bind(format!("127.0.0.1:{}", PREFERRED_PORT)).await {
-            Ok(l) => l,
-            Err(_) => tokio::net::TcpListener::bind("127.0.0.1:0").await?,
-        };
+    let listener = bind_proxy_listener(PREFERRED_PORT).await?;
     let actual_port = listener.local_addr()?.port();
-    drop(listener);
 
-    let bind_addr = SocketAddr::from(([127, 0, 0, 1], actual_port));
+    let handler = KanColleHandler {
+        app_handle,
+        request_data: Arc::new(Mutex::new(HashMap::new())),
+        cache_dir,
+    };
 
-    let (port_tx, port_rx) = oneshot::channel();
+    let proxy = Proxy::builder()
+        // Keep using the listener that selected `actual_port`. Rebinding
+        // after an availability check leaves a TOCTOU window.
+        .with_listener(listener)
+        .with_ca(ca)
+        .with_rustls_connector(aws_lc_rs::default_provider())
+        .with_http_handler(handler)
+        .build()?;
 
     tokio::spawn(async move {
-        let handler = KanColleHandler {
-            app_handle,
-            request_data: Arc::new(Mutex::new(HashMap::new())),
-            cache_dir,
-        };
-
-        let proxy = Proxy::builder()
-            .with_addr(bind_addr)
-            .with_ca(ca)
-            .with_rustls_connector(aws_lc_rs::default_provider())
-            .with_http_handler(handler)
-            .build()
-            .expect("Failed to build proxy");
-
-        let _ = port_tx.send(actual_port);
-
         info!("Proxy server starting on 127.0.0.1:{}", actual_port);
         if let Err(e) = proxy.start().await {
             error!("Proxy server error: {}", e);
         }
     });
 
-    let port = port_rx.await?;
-    Ok(port)
+    Ok(actual_port)
 }
 
 /// Decompress gzip-encoded bytes
@@ -445,4 +440,30 @@ fn decompress_brotli(data: &[u8]) -> Result<Vec<u8>, std::io::Error> {
     let mut decompressed = Vec::new();
     decoder.read_to_end(&mut decompressed)?;
     Ok(decompressed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bind_proxy_listener;
+
+    #[tokio::test]
+    async fn fallback_listener_keeps_assigned_port_reserved() {
+        let occupied = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind occupied port");
+        let occupied_port = occupied.local_addr().expect("occupied address").port();
+
+        let listener = bind_proxy_listener(occupied_port)
+            .await
+            .expect("bind fallback port");
+        let fallback_port = listener.local_addr().expect("fallback address").port();
+
+        assert_ne!(fallback_port, occupied_port);
+        assert!(
+            tokio::net::TcpListener::bind(("127.0.0.1", fallback_port))
+                .await
+                .is_err(),
+            "the selected port must stay reserved until the proxy consumes its listener"
+        );
+    }
 }

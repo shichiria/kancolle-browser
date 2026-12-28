@@ -315,132 +315,99 @@ pub(crate) async fn clear_browser_cache(app: tauri::AppHandle) -> Result<String,
     ))
 }
 
-/// Extract a sprite from a map sprite sheet and return as base64 data URI.
-/// `map_display` is e.g. "1-1", `frame_name` is e.g. "map1-1" (from _info.json bg[0]).
+/// Read a cached text resource. Files cached before the brotli fix are
+/// still compressed on disk.
+fn decode_cached_text(bytes: Vec<u8>) -> Result<String, String> {
+    if bytes.starts_with(b"{") || bytes.starts_with(b"[") {
+        return String::from_utf8(bytes).map_err(|e| format!("Invalid UTF-8: {e}"));
+    }
+    let mut decoder = brotli::Decompressor::new(bytes.as_slice(), 4096);
+    let mut decompressed = Vec::new();
+    std::io::Read::read_to_end(&mut decoder, &mut decompressed)
+        .map_err(|e| format!("Failed to decompress: {e}"))?;
+    String::from_utf8(decompressed).map_err(|e| format!("Invalid decompressed UTF-8: {e}"))
+}
+
+/// Layout of a sortie map (`map_display` is e.g. "1-5") with its sprite sheet.
+///
+/// `ready` is false until the game has cached all three files of the map, so
+/// the caller can ask again: the game requests them only after the sortie
+/// starts, later than the first minimap update.
 #[tauri::command]
-pub(crate) async fn get_map_sprite(
+pub(crate) async fn get_map_layout(
     app: tauri::AppHandle,
     map_display: String,
-    frame_name: String,
-    #[allow(unused)] tint_cyan: Option<bool>,
-    route_idx: Option<i32>,
-    spot_no: Option<i32>,
-) -> Result<String, String> {
-    info!(
-        "get_map_sprite: map={}, frame={}, route_idx={:?}, spot_no={:?}, tint_cyan={:?}",
-        map_display, frame_name, route_idx, spot_no, tint_cyan
-    );
-    let cache_dir = app
+) -> Result<crate::map_layout::MapLayout, String> {
+    use crate::map_layout::{build_layout, png_size, resource_key, spots_only, MapLayout};
+
+    let (area, map) =
+        resource_key(&map_display).ok_or_else(|| format!("Invalid map: {map_display}"))?;
+    let dir = app
         .path()
         .app_local_data_dir()
-        .unwrap_or_else(|_| PathBuf::from("."))
+        .map_err(|e| e.to_string())?
         .join("local")
-        .join("cache");
+        .join("cache")
+        .join("kcs2/resources/map")
+        .join(&area);
 
-    let parts: Vec<&str> = map_display.split('-').collect();
-    let area = format!(
-        "{:03}",
-        parts
-            .first()
-            .and_then(|s| s.parse::<u32>().ok())
-            .unwrap_or(0)
-    );
-    let map = format!(
-        "{:02}",
-        parts
-            .get(1)
-            .and_then(|s| s.parse::<u32>().ok())
-            .unwrap_or(0)
-    );
-
-    let atlas_path = cache_dir.join(format!("kcs2/resources/map/{}/{}_image.json", area, map));
-    let image_path = cache_dir.join(format!("kcs2/resources/map/{}/{}_image.png", area, map));
-
-    if !atlas_path.exists() || !image_path.exists() {
-        return Ok(String::new());
-    }
-
-    // Read and parse the atlas JSON
-    let atlas_bytes = tokio::fs::read(&atlas_path)
-        .await
-        .map_err(|e| format!("Failed to read atlas: {}", e))?;
-
-    // The atlas might be brotli-compressed (if cached before the brotli fix)
-    let atlas_str = if atlas_bytes.starts_with(b"{") {
-        String::from_utf8(atlas_bytes).map_err(|e| format!("Invalid atlas UTF-8: {}", e))?
-    } else {
-        // Try brotli decompression for old cached files
-        let mut decoder = brotli::Decompressor::new(atlas_bytes.as_slice(), 4096);
-        let mut decompressed = Vec::new();
-        std::io::Read::read_to_end(&mut decoder, &mut decompressed)
-            .map_err(|e| format!("Failed to decompress atlas: {}", e))?;
-        String::from_utf8(decompressed)
-            .map_err(|e| format!("Invalid decompressed atlas UTF-8: {}", e))?
+    let read = |name: String| {
+        let path = dir.join(name);
+        async move { tokio::fs::read(path).await.ok() }
     };
-
-    let atlas: serde_json::Value = serde_json::from_str(&atlas_str)
-        .map_err(|e| format!("Failed to parse atlas JSON: {}", e))?;
-
-    // Build the full frame name: map{area}{map}_{frame_name}
-    let full_frame_name = format!("map{}{}_{}", area, map, frame_name);
-
-    let frame = atlas
-        .get("frames")
-        .and_then(|f| f.get(&full_frame_name))
-        .and_then(|f| f.get("frame"))
-        .ok_or_else(|| format!("Frame '{}' not found in atlas", full_frame_name))?;
-
-    let fx = frame.get("x").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-    let fy = frame.get("y").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-    let fw = frame.get("w").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-    let fh = frame.get("h").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-
-    if fw == 0 || fh == 0 {
-        return Err("Invalid frame dimensions".to_string());
+    // A file that is absent, unreadable or still being written by the proxy
+    // is treated as not cached yet.
+    let Some(Ok(info)) = read(format!("{map}_info.json"))
+        .await
+        .map(decode_cached_text)
+    else {
+        return Ok(MapLayout::default());
+    };
+    let not_ready = || {
+        Ok(spots_only(&info).unwrap_or_else(|e| {
+            log::warn!("get_map_layout: {map_display}: {e}");
+            MapLayout::default()
+        }))
+    };
+    let (Some(Ok(atlas)), Some(sheet)) = (
+        read(format!("{map}_image.json"))
+            .await
+            .map(decode_cached_text),
+        read(format!("{map}_image.png")).await,
+    ) else {
+        return not_ready();
+    };
+    let Some((sheet_w, sheet_h)) = png_size(&sheet) else {
+        return not_ready();
+    };
+    let layout = match build_layout(&area, &map, &info, &atlas) {
+        Ok(layout) => layout,
+        Err(e) => {
+            log::warn!("get_map_layout: {map_display}: {e}");
+            return not_ready();
+        }
+    };
+    if !layout.missing.is_empty() {
+        log::warn!(
+            "get_map_layout: {} lacks frames {:?}",
+            map_display,
+            layout.missing
+        );
     }
 
-    // Read the sprite sheet and crop - do heavy work in blocking thread
-    let image_path_clone = image_path.clone();
-    let apply_tint = tint_cyan.unwrap_or(false);
-    let result = tokio::task::spawn_blocking(move || -> Result<String, String> {
-        let img = image::open(&image_path_clone)
-            .map_err(|e| format!("Failed to open sprite sheet: {}", e))?;
-        let cropped = img.crop_imm(fx, fy, fw, fh);
-
-        // Apply cyan tint if requested: replace RGB with cyan, preserve alpha
-        let output = if apply_tint {
-            let mut rgba = cropped.to_rgba8();
-            for pixel in rgba.pixels_mut() {
-                if pixel[3] == 0 {
-                    continue;
-                } // skip fully transparent
-                  // Original pixel luminescence (0.0 - 1.0)
-                let lum =
-                    (pixel[0] as f32 * 0.299 + pixel[1] as f32 * 0.587 + pixel[2] as f32 * 0.114)
-                        / 255.0;
-
-                // For white dotted lines, lum is high. Map brightness to cyan.
-                // Pure white -> Cyan (#26c6da or similar bright color)
-                pixel[0] = (38.0 * lum) as u8; // R
-                pixel[1] = (198.0 * lum) as u8; // G
-                pixel[2] = (218.0 * lum) as u8; // B
-                                                // Keep original alpha (pixel[3]) to preserve anti-aliasing edges
-            }
-            image::DynamicImage::ImageRgba8(rgba)
-        } else {
-            cropped
-        };
-
-        let mut buf = std::io::Cursor::new(Vec::new());
-        output
-            .write_to(&mut buf, image::ImageFormat::Png)
-            .map_err(|e| format!("Failed to encode cropped sprite: {}", e))?;
-
-        let b64 = base64::engine::general_purpose::STANDARD.encode(buf.into_inner());
-        Ok(format!("data:image/png;base64,{}", b64))
+    let sheet = tokio::task::spawn_blocking(move || {
+        format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(sheet)
+        )
     })
     .await
-    .map_err(|e| format!("Spawn blocking failed: {}", e))?;
+    .map_err(|e| format!("Spawn blocking failed: {e}"))?;
 
-    result
+    Ok(MapLayout {
+        sheet,
+        sheet_w,
+        sheet_h,
+        ..layout
+    })
 }

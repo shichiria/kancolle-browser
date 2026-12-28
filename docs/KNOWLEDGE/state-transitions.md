@@ -1,104 +1,67 @@
-# 状態遷移 & APIシーケンス
+# 状態遷移と API シーケンス
 
-## APIレスポンスエンベロープ
+最終照合: 2026-12-28 / 2cfd838
 
-全レスポンス共通:
-```json
-{ "api_result": 1, "api_result_msg": "成功", "api_data": {...} }
-```
-- `api_data` は常に `Option<T>` — 省略されるレスポンスあり
+ゲーム側の呼び出し順と、アプリが前提にしている不変条件。内部の流れは [../SPEC/data-flow.md](../SPEC/data-flow.md)、戦闘記録は [../SPEC/battle-log.md](../SPEC/battle-log.md)。
 
-## 想定APIコールシーケンス
+## 呼び出し順
 
-1. `api_start2/getData` — マスターデータ (セッション1回)
-2. `api_port/port` — 母港画面 (出撃完了、任務リセットチェック)
-3. 出撃: `api_req_map/start` → 戦闘 → `api_req_map/next` (ループ) → `api_port/port`
-4. 戦闘: 昼戦API → (任意の夜戦) → `battleresult`
+1. `api_start2/getData`（マスター。起動時）
+2. `api_get_member/require_info`（所持装備。最初の `port` より前）
+3. `api_port/port`（母港）
+4. 出撃: `api_req_map/start` → 戦闘 → `battleresult` → `api_req_map/next` を繰り返し → `api_port/port`
 
-## 装備データの初期化順序
+- `require_info` を処理しないと、最初の `port` の時点で所持装備が空になり、ダメコン・先制対潜などの装備依存の判定が動かない。
+- 装備リストの全置換は `require_info` と `api_get_member/slot_item` の 2 か所。
+- 装備を変えた結果は `ship3` / `ship_deck` / `slot_deprive` / `slot_exchange_index` の応答で届く。
+- 受信した順に 1 件ずつ処理する（`ApiDispatcher`）。
 
-装備リスト (`player_slotitems`) は2箇所で取得される:
-1. **`api_get_member/require_info`** — ログイン直後、`api_port/port` **より前**に呼ばれる
-2. **`api_get_member/slot_item`** — 装備画面で呼ばれる
+## マップのセル
 
-`require_info` を処理しないと、最初の `port` 時点で `player_slotitems` が空のまま。
-ダメコン判定・OASW判定等の装備依存ロジックが初回ログイン時に動かない原因になる。
+| 応答のキー | 意味 | 記録先（`BattleNode`） |
+|---|---|---|
+| `api_no` | セル番号。**辺の番号**で、複数の番号が同じ地点を指すことがある | `cell_no` |
+| `api_color_no` | セルの色 | `event_kind` |
+| `api_event_id` | セルの種類 | `event_id` |
+| `api_event_kind` | 同名だが `BattleNode.event_kind` には入らない | 使わない |
 
-## 装備変更の検出
+A〜Z の地点名は API に無い（`public/edges.json` / `src/data/edges.json` の対応表を使う）。
 
-- `api_get_member/ship3` — 装備変更後にサーバーが送信。艦データ + 艦隊構成を一括更新
-- `api_req_kaisou/slot_deprive` (装備剥ぎ) にも対応が必要
-- `ship3` 受信時はマスター装備データ参照でアイコン・特殊装備を再計算
+実測した組み合わせ（`map/start` と `map/next`）:
 
-## マップノード分類
+| `api_event_id` | `api_event_kind` | `api_color_no` | 件数 |
+|---|---|---|---|
+| 2 | 0 | 2 | 18 |
+| 4 | 1 | 4 | 69 |
+| 5 | 1 | 5 | 21 |
+| 6 | 1 | 4 | 4 |
 
-| api_event_id | 意味 |
-|--------------|------|
-| 1 | 何もなし (ダド) |
-| 2 | 資源獲得 |
-| 3 | 渦潮 |
-| 4 | 通常戦闘 |
-| 5 | ボス戦闘 |
-| 6 | 気のせい / 能動分岐 |
-| 7 | 航空偵察 / 索敵分岐 |
-| 8 | 護衛成功 / 報酬 |
-| 9 | 揚陸地点 |
-| 10 | 泊地修理 |
+コードが値で分岐しているもの:
 
-### api_color_no (event_kind)
-ノードの色。4=赤(戦闘), 5=赤(ボス), 7=航空, 8=空襲。
+- `event_id == 5`: ボス（任務進捗、暫定ゲージ、ルート表示）。表示は `event_kind == 5` もボス扱い。
+- `event_id == 9` かつ 1-6: ゴール到達として EO ボーナスを加える（実測なし）。
+- ルート表示（`MapRouteView.tsx`）: 戦闘記録が無く `event_kind` が 4 か 5 のセルは灰色にする。
 
-### 非戦闘ノード判定
-`!hasBattle && (event_kind === 4 || event_kind === 5 || event_id === 6)` が基本ルール。
-ただし以下の補完が必要:
-- `event_id === 7` (航空偵察) — 戦闘なしなら非戦闘扱い
-- `event_id === 1` (ダド) — 一部マップで使用
-- `event_kind === 7, 8` (航空/空襲) — 戦闘パケット欠損時の考慮
+その他の `event_id` の意味（1=何もなし、3=渦潮、7=航空戦・航空偵察、8=護衛成功、10=泊地 など）はログで確認していない。
 
-### セルラベル
-- `api_no` (cell_no) は**エッジID** (ノードIDではない)
-- 複数エッジが同じノードに到達可能 (例: 1-3のエッジ5と11が共にEノード)
-- A-Z ラベルはコミュニティ管理 (KC3Kai edges.json)、ゲームAPI内には存在しない
+## ゲージ
 
-## マルチゲージマップ
-
-### ゲージ構成
-| 海域 | ゲージ数 | ボスセル |
-|------|---------|---------|
-| 7-2 | 2 | Gauge 1: Cell 7, Gauge 2: Cell 15 |
-| 7-5 | 3 | Gauge 1: Cell 9, Gauge 2: Cell 14, Gauge 3: Cell 19 |
-
-### マップID計算
-`map_id = area × 10 + map_no` (例: 7-2 → 72)
-
-### ゲージ情報の取得元
-- **通常海域**: `api_get_member/mapinfo` の `api_map_info[]` から取得
-  - `api_id`: map_id
-  - `api_gauge_num`: ゲージ番号 (>0 でマルチゲージ)
-- **イベント海域**: `api_req_map/start` の `api_eventmap.api_gauge_num` から取得
-- **注意**: `api_eventmap` はイベント海域**のみ**。通常海域では `null`
-
-### ボスセル推定
-- `api_req_map/start` の `api_bosscell_no` でアクティブなボスセルを特定
-- ボスセル番号からゲージ番号を推定可能
-
-### 任務とゲージ
-- 任務海域キー: `{area}-{no}` (基本) / `{area}-{no}({gauge})` (ゲージ指定)
-- 例: `7-2(2nd)` は第2ゲージのみカウント、`7-2` はゲージ不問
+- マップ ID = `海域番号 × 10 + マップ番号`（7-2 → 72）。
+- ゲージ番号は `map/start` の `api_eventmap.api_gauge_num` を使い、無ければ直近の `mapinfo` の `api_map_info[].api_gauge_num` を使う。実測の通常海域の `map/start` には `api_eventmap` が無い。
+- `mapinfo` は 1-5 のような撃破回数型の海域にも `api_gauge_num: 1` を返す。
+- 任務の海域指定は `7-2`（ゲージ不問）と `7-2(2nd)`（第 2 ゲージのみ）の 2 通り（`quest_progress/mod.rs` の `area_matches`）。
+- `map/start` / `next` には `api_bosscell_no` もあるが、アプリは使っていない。
 
 ## 不変条件
 
-- `on_port()` はアクティブ出撃を完了させる
-- `pending_battle` は `on_battle_result()` で `.take()` により消費
-- `active_sortie` が `Some` でないと戦闘処理は進行しない
-- 任務状態: API state 1=未受託, 2=進行中, 3=完了
+- `port` を受けると出撃中の記録を確定し、ミニマップと戦闘情報を消す。
+- `battleresult` は `pending_battle` を取り出して消費する。
+- 出撃中の記録（`active_sortie`）が無ければ、`map/next` は記録されない。
 
-## クラッシュリカバリ
+## 中断からの復旧
 
-- `fix_interrupted_records()` (起動時): `end_time=None` のレコードに `end_time` を設定
-- ファイルの最終更新時刻を `end_time` のフォールバックとして使用
+出撃記録は出撃開始とセル移動のたびに保存する。`end_time` が無いまま残った記録は、起動時と同期後の再読込で `fix_interrupted_records` がファイルの更新時刻（取れなければ開始時刻）を `end_time` に入れる。出撃中の記録は対象外。
 
-## リソースライフサイクル
+## 同期エンジン
 
-- 同期エンジン置換時は古いエンジンをシャットダウンしてからnewを起動
-- シャットダウン漏れはtokioタスクリーク
+ログアウトでは `SyncCommand::Shutdown` を送って止める（`commands.rs` の `drive_logout`）。詳細は [../SPEC/drive-sync.md](../SPEC/drive-sync.md)。

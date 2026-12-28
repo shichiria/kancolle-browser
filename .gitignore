@@ -54,6 +54,9 @@ REF/
 .env
 .env.*
 
+# Local proprietary client analysis and offline test data (never redistribute)
+.offline-client/
+
 # Build artifacts
 *.exe
 *.msi

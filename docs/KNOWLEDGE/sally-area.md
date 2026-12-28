@@ -1,5 +1,7 @@
 # 出撃札 (Sally Area)
 
+最終照合: 2026-12-28 / 2cfd838
+
 イベント海域に出撃した艦に付与されるタグ。一度付くと、その札が許可された海域にしか
 出撃できなくなる（艦の使い回し防止）。イベント終了時にクリアされる。
 
@@ -21,7 +23,7 @@
 ### 重要: イベント期間外はフィールドごと存在しない
 
 平時のレスポンスには `api_sally_area` キー自体が無い。
-実測: `tests/fixtures/api_port_port.json` (619隻) は全艦でキー欠落。
+実測: 2026-12-13〜12-20 の全ログにある `api_port/port` 152 件は、どれにもキーが無い。
 
 → Deserialize 側は必ず `#[serde(default)]` を付けて 0 にフォールバックすること
 (`models/wire.rs` の `ApiShip`)。
@@ -47,7 +49,7 @@
 
 `api_start2/getData` の `api_mst_mapinfo` 各エントリに 3 要素配列 `api_sally_flag` がある。
 
-実測 (2026-07-15, 海域62):
+実測 (2026-07-15, 海域62。当時のログは手元の現行ログに残っておらず再確認していない):
 
 | 海域 | api_sally_flag |
 |---|---|
@@ -60,9 +62,12 @@
 ギミック解除で値が変わる可能性もあるため、この配列を使った出撃可否判定を実装する場合は
 複数時点のログで裏取りしてから行うこと。現状の実装では未使用。
 
+平時（2026-12 の実測）の通常海域は、すべて `[1, 0, 0]`。
+
 ## 関連
 
 - `src-tauri/src/api/models/wire.rs` — `ApiShip.api_sally_area`
 - `src-tauri/src/api/models/mod.rs` — `ShipInfo.sally_area`
 - `src-tauri/src/api/ship.rs` — `build_ship_info()`
 - `src/components/ships/ShipListTab.tsx` — 札バッジ・札フィルタ
+- `src-tauri/src/nozaki_timer.rs` / `ship_selector.rs` — 札の有無による絞り込み

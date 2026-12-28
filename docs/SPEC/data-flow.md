@@ -1,542 +1,162 @@
-<!-- AUTO-GENERATED from source code -->
+# データフロー
 
-# 基本設計: データフロー
+最終照合: 2026-12-28 / v0.6.0
 
-本ドキュメントは、KanColle Browser における API 傍受から UI 表示までの全体データフローを記述する。
+ゲームの API レスポンスが画面に出るまでの経路は「プロキシ → FIFO キュー → パース → GameState 更新 → Tauri イベント → React」の一本道である。フロントエンドからの取得（invoke）と、ディスクへの保存はこの経路から枝分かれする。
 
----
+エンドポイントごとの処理内容は [api-intercept.md](./api-intercept.md)、状態の中身は [architecture.md](./architecture.md) の 6 章。
 
-## 目次
-
-1. [全体アーキテクチャ概観](#1-全体アーキテクチャ概観)
-2. [API 傍受方式](#2-api-傍受方式)
-3. [process_api() のディスパッチフロー](#3-process_api-のディスパッチフロー)
-4. [GameState の構造と書き込み](#4-gamestate-の構造と書き込み)
-5. [フロントエンドへのイベント通知](#5-フロントエンドへのイベント通知)
-6. [Tauri コマンド経由のデータ取得](#6-tauri-コマンド経由のデータ取得)
-7. [ファイル I/O と永続化](#7-ファイルio-と永続化)
-8. [Google Drive 同期](#8-google-drive-同期)
-
----
-
-## 1. 全体アーキテクチャ概観
+## 1. 経路の全体
 
 ```
- +-----------+       HTTPS        +-------------------+       HTTP(S)       +------------------+
- | KanColle  | <================> | hudsucker Proxy    | <================> | WebView          |
- | Server    |   (MITM intercept) | (127.0.0.1:19080) |   (proxy_url)      | (game-content)   |
- +-----------+                    +-------------------+                    +------------------+
-                                         |                                        |
-                                    (1) Parse                              (8) Tauri event
-                                    (2) process_api()                           listen()
-                                         |                                        |
-                                         v                                        v
-                                  +-------------------+                    +------------------+
-                                  | GameState          |  (7) invoke()     | React Frontend   |
-                                  | Arc<RwLock<        | <===============  | (App.tsx)         |
-                                  |   GameStateInner>> |  Tauri commands   |                  |
-                                  +-------------------+                    +------------------+
-                                         |
-                                    (3) File I/O
-                                    (4) Sync notify
-                                         |
-                                         v
-                                  +-------------------+
-                                  | Local Disk         |
-                                  | sync/ + local/     |
-                                  +-------------------+
-                                         |
-                                    (5) Google Drive
-                                         Sync Engine
+game-content (WebView)
+   │ ① リクエスト
+   ▼
+proxy::KanColleHandler
+   handle_request   /kcsapi/ ならボディを読み取り request_data に保存
+   handle_response  /kcsapi/ → handle_api_response
+                    それ以外 → maybe_cache_resource (/kcs2/ のみ local/cache へ)
+   │ ② api::process_api(endpoint, json, request_body)   … キューに積むだけ
+   │ ③ emit "kancolle-api" { endpoint }
+   ▼
+api::ApiDispatcher（単一コンシューマ, tauri::async_runtime::spawn）
+   ④ screen::update_from_api      画面推定の更新（AppState.navigation）
+   ⑤ parse::parse                 ParsedApi へ変換（ロック外）
+   ⑥ allocate_raw_api_filename    短い write lock（I/O なし）
+   ⑦ save_raw_api_to_disk         ロック外で raw 保存（有効時のみ）
+   ⑧ write lock 取得
+        raw 保存できていれば同期エンジンへ UploadChanged
+        equipment_selector::assigned（更新前の装備割当）
+        dispatch::apply            状態更新・保存・emit・オーバーレイ操作
+        equipment_selector::observe_api / distrust
+   ▼
+Tauri イベント ──▶ React（App.tsx ほか）──▶ 必要に応じて invoke で詳細取得
 ```
 
-### データフローの3つの経路
-
-| 経路 | 方向 | 説明 |
-|------|------|------|
-| Push型 | Backend -> Frontend | API 傍受時に `app.emit()` でイベント送信 |
-| Pull型 | Frontend -> Backend | `invoke()` で Tauri コマンドを呼び出し |
-| 永続化 | Backend -> Disk | ファイル I/O で JSON 保存、GDrive 同期 |
-
----
-
-## 2. API 傍受方式
-
-### 統一アーキテクチャ: プロキシ方式 (macOS / Windows 共通)
-
-macOS / Windows 共に **同一のプロキシベース傍受方式** を採用している。
-MEMORY.md に記載の「Windows WebView2 ネイティブ API」は過去の検討であり、
-現在の実装では両プラットフォームとも `proxy_url()` 経由でプロキシを使用する。
-
-```
-  macOS: WKWebView + proxy_url(http://127.0.0.1:19080)
-  Windows: WebView2 + proxy_url(http://127.0.0.1:19080)
-         |
-         v
-  hudsucker MITM Proxy (src-tauri/src/proxy/mod.rs)
-         |
-         +-- should_intercept(): *.kancolle-server.com のみ MITM
-         +-- handle_request(): /kcsapi/ リクエストの body を保存
-         +-- handle_response(): レスポンスを解析 → process_api() 呼出
-```
-
-### プロキシ起動シーケンス
-
-```
-lib.rs::setup()
-  |
-  +-- proxy::start_proxy(app_handle, cache_dir)
-  |     |
-  |     +-- load_or_generate_ca()        ... CA証明書のロード/生成
-  |     +-- TcpListener::bind(19080)     ... 固定ポート(fallback: OS割当)
-  |     +-- Proxy::builder()             ... hudsucker プロキシ構築
-  |     +-- emit("proxy-ready", port)    ... フロントエンドに通知
-  |
-  +-- app.manage(GameState::new(data_dir))
-```
-
-### レスポンス処理の詳細
-
-```
-KanColleHandler::handle_response()
-  |
-  +-- URI から /kcsapi/ を判定
-  |     +-- 非API → maybe_cache_resource() でリソースキャッシュ
-  |     +-- API → handle_api_response() へ
-  |
-  +-- handle_api_response()
-        |
-        +-- レスポンスボディ読み取り
-        +-- gzip 圧縮の場合はデコンプレス
-        +-- "svdata=" プレフィックス除去 → JSON 文字列取得
-        +-- api::process_api() 呼出
-        +-- app.emit("kancolle-api", ApiEvent) ... 生 API イベント
-```
-
----
-
-## 3. process_api() のディスパッチフロー
-
-`src-tauri/src/api/mod.rs` の `process_api()` は、すべての API データ処理の
-エントリーポイントである。**呼び出しスレッド**でパース、**非同期タスク**で
-状態更新を行う2段階構成になっている。
-
-### Phase 1: 同期パース (呼び出しスレッド)
-
-```
-process_api(app_handle, endpoint, json_str, request_body)
-  |
-  +-- endpoint でマッチ → ParsedApi enum にパース
-  |
-  |   /kcsapi/api_start2/getData        → ParsedApi::Start2
-  |   /kcsapi/api_port/port             → ParsedApi::Port
-  |   /kcsapi/api_get_member/slot_item  → ParsedApi::SlotItem
-  |   /kcsapi/api_get_member/questlist  → ParsedApi::QuestList
-  |   /kcsapi/api_req_hensei/change     → ParsedApi::HenseiChange
-  |   /kcsapi/api_req_kousyou/remodel.. → ParsedApi::RemodelSlot
-  |   /kcsapi/api_req_quest/start       → ParsedApi::QuestStart
-  |   /kcsapi/api_req_quest/stop        → ParsedApi::QuestStop
-  |   /kcsapi/api_req_quest/clearitem.. → ParsedApi::QuestClear
-  |   /kcsapi/api_req_practice/battle.. → ParsedApi::ExerciseResult
-  |   /kcsapi/api_req_ranking/...       → ParsedApi::Ranking
-  |   api_req_map/* | api_req_sortie/*  → ParsedApi::Battle
-  |   api_req_battle_midnight/*         → ParsedApi::Battle
-  |   api_req_combined_battle/*         → ParsedApi::Battle
-  |   その他                            → ParsedApi::Other
-```
-
-### Phase 2: 非同期状態更新 (tokio::spawn)
-
-```
-tauri::async_runtime::spawn(async move {
-  |
-  +-- Step 1: RwLock 短時間取得
-  |     +-- allocate_raw_api_filename()  ... ファイル名とシーケンス番号のみ確保
-  |
-  +-- Step 2: ロック外で I/O
-  |     +-- save_raw_api_to_disk()       ... 生 API ダンプをディスク書き込み
-  |
-  +-- Step 3: RwLock 再取得 → 状態更新
-        |
-        +-- ParsedApi に応じて各処理関数を呼出:
-        |
-        +-- Start2  → process_start2()     ... マスターデータ更新
-        +-- Port    → process_port()       ... 艦船/艦隊/資源/入渠更新
-        +-- Battle  → battle::process_battle()  ... 出撃/戦闘ログ
-        +-- QuestList → process_questlist() ... 任務一覧更新
-        +-- ...
-})
-```
-
-### Battle API サブディスパッチ
-
-`battle::process_battle()` はさらにエンドポイントで分岐する:
-
-```
-process_battle(state, endpoint, request_body, json, app)
-  |
-  +-- api_req_map/start      → on_sortie_start()    ... 出撃開始
-  +-- api_req_map/next       → on_map_next()         ... 次セル移動
-  |                            + 大破進撃警告
-  |                            + 陣形ヒント表示
-  |                            + ミニマップ更新
-  +-- api_req_sortie/battle  → on_battle()            ... 昼戦
-  |   (+ 各種連合艦隊戦闘)     + 陣形メモリ保存
-  +-- api_req_battle_midnight → on_midnight_battle()  ... 夜戦
-  +-- battleresult            → on_battle_result()    ... 戦闘結果
-                                + HP 更新 → port-data 再emit
-                                + 任務進捗更新
-                                + 戦果(senka)記録
-                                + EO ボーナス計算
-```
-
----
-
-## 4. GameState の構造と書き込み
-
-### データ構造 (`src-tauri/src/api/models/`)
-
-```
-GameState {
-  inner: Arc<RwLock<GameStateInner>>   ... スレッドセーフなラッパー
-}
-
-GameStateInner {
-  +-- master: MasterData               ... api_start2 のマスターデータ (不変)
-  |     +-- ships: HashMap<i32, MasterShipInfo>
-  |     +-- stypes: HashMap<i32, String>
-  |     +-- missions: HashMap<i32, MissionInfo>
-  |     +-- slotitems: HashMap<i32, MasterSlotItemInfo>
-  |     +-- equip_types: HashMap<i32, String>
-  |
-  +-- profile: UserProfile             ... プレイヤーの保有データ (毎port更新)
-  |     +-- ships: HashMap<i32, ShipInfo>
-  |     +-- slotitems: HashMap<i32, PlayerSlotItem>
-  |     +-- fleets: Vec<Vec<i32>>       ... 艦隊編成 (艦船IDリスト)
-  |     +-- combined_flag: i32
-  |
-  +-- sortie: SortieState              ... 出撃セッション (一時的)
-  |     +-- battle_logger: BattleLogger
-  |     +-- last_port_summary: Option<PortSummary>
-  |
-  +-- history: UserHistory             ... 蓄積データ (永続化対象)
-  |     +-- active_quests: HashSet<i32>
-  |     +-- active_quest_details: HashMap<i32, ActiveQuestDetail>
-  |     +-- improved_equipment: HashSet<i32>
-  |     +-- quest_progress: QuestProgressState
-  |     +-- sortie_quest_defs: Vec<SortieQuestDef>
-  |
-  +-- senka: SenkaTracker              ... 戦果トラッカー
-  +-- formation_memory: HashMap<String, i32>  ... 陣形記憶
-  +-- sync_notifier: Option<mpsc::Sender<SyncCommand>>  ... GDrive同期
-  +-- data_dir, improved_equipment_path, quest_progress_path, ...
-}
-```
-
-### ロック戦略
-
-```
-process_api() 内の非同期タスク:
-
-  Step 1: inner.write().await   ← 短時間 (ファイル名確保のみ、I/O なし)
-          ↓ drop lock
-  Step 2: save_raw_api_to_disk  ← ロック外で I/O 実行
-          ↓
-  Step 3: inner.write().await   ← 状態更新 + emit (I/O はしない)
-
-  ※ ファイル I/O (battle_log 保存等) はロック内で行われるケースもある
-     (BattleLogger::save_to_disk は同期 fs::write)
-```
-
----
-
-## 5. フロントエンドへのイベント通知
-
-### イベント一覧
-
-| イベント名 | ペイロード型 | 発火タイミング | 発火元 |
-|-----------|-------------|--------------|--------|
-| `proxy-ready` | `u16` (port) | プロキシ起動完了 | lib.rs setup |
-| `port-data` | `PortSummary` | 母港画面表示 / 戦闘後HP更新 | process_port / battleresult |
-| `fleet-updated` | `Vec<FleetSummary>` | 編成・艦船状態変更 | process_hensei_change ほか emit_fleet_update 経由 (ship3 / preset_select / powerup / getship / destroyship / deck 等) |
-| `kancolle-api` | `ApiEvent` | 全 API レスポンス | proxy handle_api_response |
-| `sortie-start` | JSON | 出撃開始 | battle::process_battle (map/start) |
-| `sortie-update` | `SortieRecordSummary` | 戦闘進行中リアルタイム | battle::process_battle |
-| `sortie-complete` | `SortieRecordSummary` | 出撃完了 (帰投) | process_port |
-| `quest-list-updated` | `Vec<ActiveQuestDetail>` | 任務一覧変更 | process_questlist |
-| `quest-started` | `i32` (quest_id) | 任務開始 | QuestStart |
-| `quest-stopped` | `i32` (quest_id) | 任務中止/完了 | QuestStop / QuestClear |
-| `quest-progress-updated` | `Vec<QuestProgressSummary>` | 任務進捗変更 | battleresult / exercise |
-| `senka-updated` | `SenkaSummary` | 戦果変動 | port / battleresult / ranking |
-| `drive-sync-status` | `SyncStatus` | 同期状態変化 | drive_sync::engine |
-| `drive-data-updated` | `()` | リモートデータ反映完了 | drive_sync::engine |
-
-### フロントエンドのリスナー (App.tsx)
-
-```
-useEffect(() => {
-  listen("proxy-ready")      → setProxyPort + checkCa
-  listen("port-data")        → setPortData + weaponIconSheet ロード
-  listen("fleet-updated")    → setPortData (fleets のみ更新)
-  listen("sortie-complete")  → setBattleLogs (upsert)
-  listen("sortie-update")    → setBattleLogs (upsert)
-  listen("quest-list-updated") → setActiveQuests + get_quest_progress
-  listen("quest-progress-updated") → setQuestProgress
-  listen("senka-updated")    → setSenkaData + checkpoint フラッシュ
-  listen("drive-sync-status") → setDriveStatus
-  listen("drive-data-updated") → 全データリロード
-  listen("kancolle-api")     → setApiLog (デバッグ表示)
-}, []);
-```
-
-### シーケンス図: 母港表示
-
-```
-  KanColle     hudsucker       process_api         GameState        Frontend
-  Server       Proxy           (async task)        (RwLock)         (React)
-    |              |                |                  |                |
-    |-- api_port ->|                |                  |                |
-    |              |-- parse ------>|                  |                |
-    |              |                |-- write lock --->|                |
-    |              |                |   update ships   |                |
-    |              |                |   update fleets  |                |
-    |              |                |   update senka   |                |
-    |              |                |   build PortSummary               |
-    |              |                |   cache summary  |                |
-    |              |                |-- emit("port-data", summary) --->|
-    |              |                |                  |   setPortData  |
-    |              |-- emit("kancolle-api") ----------------------->|
-    |              |                |                  |   setApiLog    |
-```
-
-### シーケンス図: 出撃〜戦闘〜帰投
-
-```
-  Server       Proxy       process_api      GameState       Frontend
-    |              |             |               |               |
-    |-- map/start->|             |               |               |
-    |              |-- parse --->|               |               |
-    |              |             |-- lock ------>|               |
-    |              |             |  on_sortie_start              |
-    |              |             |  save_to_disk |               |
-    |              |             |-- emit("sortie-start") ----->|
-    |              |             |-- emit("sortie-update") ---->|
-    |              |             |               |               |
-    |-- battle --->|             |               |               |
-    |              |-- parse --->|               |               |
-    |              |             |-- lock ------>|               |
-    |              |             |  on_battle    |               |
-    |              |             |  save formation_memory        |
-    |              |             |               |               |
-    |-- battleresult ->|        |               |               |
-    |              |-- parse --->|               |               |
-    |              |             |-- lock ------>|               |
-    |              |             |  on_battle_result             |
-    |              |             |  update ship HP               |
-    |              |             |  quest progress               |
-    |              |             |  senka tracking               |
-    |              |             |-- emit("port-data") -------->|  (HP更新)
-    |              |             |-- emit("sortie-update") ---->|
-    |              |             |-- emit("senka-updated") ---->|
-    |              |             |               |               |
-    |-- api_port ->|             |               |               |
-    |              |-- parse --->|               |               |
-    |              |             |-- lock ------>|               |
-    |              |             |  on_port (finalize sortie)    |
-    |              |             |  save_to_disk (final)         |
-    |              |             |-- emit("sortie-complete") -->|
-    |              |             |-- emit("port-data") -------->|
-```
-
----
-
-## 6. Tauri コマンド経由のデータ取得
-
-### コマンド一覧 (src-tauri/src/commands.rs)
-
-フロントエンドから `invoke()` で呼び出される Pull 型のデータ取得。
-
-| コマンド | 戻り値 | データソース |
-|---------|--------|------------|
-| `get_proxy_port` | `u16` | AppState.proxy_port |
-| `get_expeditions` | `Vec<ExpeditionDef>` | 静的定義データ |
-| `get_sortie_quests` | `Vec<SortieQuestDef>` | 静的定義データ |
-| `get_map_recommendations` | `Vec<MapRecommendationDef>` | 静的定義データ |
-| `get_active_quest_ids` | `Vec<ActiveQuestDetail>` | GameState.history.active_quest_details |
-| `check_expedition_cmd` | `ExpeditionCheckResult` | GameState.profile (計算) |
-| `check_sortie_quest_cmd` | `SortieQuestCheckResult` | GameState.profile (計算) |
-| `check_map_recommendation_cmd` | `MapRecommendationCheckResult` | GameState.profile (計算) |
-| `get_battle_logs` | `{ records, total }` | BattleLogger.completed / disk |
-| `get_improvement_list` | `ImprovementListResponse` | GameState + 静的データ |
-| `get_ship_list` | `ShipListResponse` | GameState.profile.ships + master |
-| `get_equipment_list` | `EquipListResponse` | GameState.profile.slotitems + master |
-| `get_quest_progress` | `Vec<QuestProgressSummary>` | GameState.history.quest_progress |
-| `update_quest_progress` | `bool` | GameState 更新 + ファイル保存 |
-| `get_cached_resource` | `String` (data URI / JSON) | local/cache/ ディスク |
-| `get_map_sprite` | `String` (data URI) | local/cache/ + 画像切り出し |
-| `get_drive_status` | `SyncStatus` | GameState.sync_notifier + manifest |
-
-### コマンド呼出フロー
-
-```
-Frontend (React)                  Tauri IPC                  Backend (Rust)
-     |                                |                           |
-     |-- invoke("get_ship_list") ---->|                           |
-     |                                |-- get_ship_list() ------->|
-     |                                |   state.inner.read().await|
-     |                                |   build ShipListResponse  |
-     |                                |<-- Ok(response) ----------|
-     |<-- Promise resolve ------------|                           |
-     |   setShipList(data)            |                           |
-```
-
----
-
-## 7. ファイル I/O と永続化
-
-### ディレクトリ構成
-
-```
-{app_local_data_dir}/
-  +-- sync/                          ... GDrive 同期対象
-  |     +-- battle_logs/             ... 出撃記録 (JSON per sortie)
-  |     |     +-- 20260313_143025.json
-  |     +-- raw_api/                 ... 生 API ダンプ (開発用)
-  |     +-- quest_progress.json      ... 任務進捗
-  |     +-- improved_equipment.json  ... 改修済み装備 ID セット
-  |     +-- senka_log.json           ... 戦果ログ
-  |     +-- formation_memory.json    ... 陣形記憶
-  |
-  +-- local/                         ... ローカル専用 (同期しない)
-  |     +-- cache/                   ... プロキシ経由のリソースキャッシュ
-  |     |     +-- kcs2/              ... ゲームアセット
-  |     +-- game-webview/            ... WebView2 ユーザーデータ (Win)
-  |     +-- game_muted               ... ミュート状態
-  |     +-- formation_hint_enabled   ... 陣形ヒント有効フラグ
-  |     +-- taiha_alert_enabled      ... 大破警告有効フラグ
-  |     +-- minimap_enabled          ... ミニマップ有効フラグ
-  |     +-- minimap_position.json    ... ミニマップ位置
-  |     +-- minimap_size.json        ... ミニマップサイズ
-  |     +-- dmm_cookies.json         ... DMM ログインクッキー
-  |
-  +-- sync_manifest.json             ... GDrive 同期メタデータ
-```
-
-### 各データの永続化タイミング
-
-| データ | ファイルパス | 書き込みタイミング | 読み込みタイミング |
-|-------|------------|-----------------|-----------------|
-| 出撃記録 | `sync/battle_logs/{id}.json` | 出撃開始時 + 帰投時 | アプリ起動時 / 同期後 |
-| 生 API | `sync/raw_api/{timestamp}_{seq}_{ep}.json` | 各 API レスポンス受信時 (有効時のみ) | - |
-| 任務進捗 | `sync/quest_progress.json` | 戦闘結果時 / 手動更新時 | アプリ起動時 / 同期後 |
-| 改修履歴 | `sync/improved_equipment.json` | 改修成功時 | アプリ起動時 / 同期後 |
-| 戦果ログ | `sync/senka_log.json` | 経験値変動時 / EO クリア時 | アプリ起動時 |
-| 陣形記憶 | `sync/formation_memory.json` | 戦闘開始時 (陣形確定) | アプリ起動時 / 同期後 |
-| クッキー | `local/dmm_cookies.json` | 画面遷移時 / アプリ終了時 | ゲーム画面起動時 |
-
-### 永続化シーケンス (改修成功の例)
-
-```
-process_api (remodel_slot, success=true)
-  |
-  +-- state.history.improved_equipment.insert(eq_id)
-  +-- improvement::save_improved_history(path, &set)
-  |     +-- serde_json::to_string(&ids)
-  |     +-- fs::write(path, json)
-  +-- notify_sync(&state, vec!["improved_equipment.json"])
-        +-- sync_notifier.try_send(UploadChanged(...))
-```
-
----
-
-## 8. Google Drive 同期
-
-### 同期アーキテクチャ
-
-```
-                          GameStateInner
-                               |
-                          sync_notifier
-                          (mpsc::Sender)
-                               |
-                               v
-  +------------------------------------------------------+
-  | Sync Engine (tokio background task)                   |
-  |                                                       |
-  |  run_sync_loop():                                     |
-  |    +-- UploadChanged(paths) → 差分アップロード        |
-  |    +-- FullSync → 全ファイル双方向同期                |
-  |    +-- 5分間隔ポーリング → リモート変更検出           |
-  |    +-- Shutdown → タスク終了                          |
-  |                                                       |
-  |  変更検出後:                                          |
-  |    +-- reload_game_state(app)                         |
-  |    |     +-- quest_progress リロード                  |
-  |    |     +-- improved_equipment リロード              |
-  |    |     +-- battle_logger.reload_from_disk()          |
-  |    +-- app.emit("drive-data-updated")                 |
-  +------------------------------------------------------+
-                               |
-                               v
-                        Google Drive API
-                   "KanColle Browser Sync" フォルダ
-```
-
-### 同期対象ファイル (SYNC_TARGETS)
-
-| パス | 種別 | 説明 |
-|-----|------|------|
-| `quest_progress.json` | ファイル | 任務進捗 |
-| `improved_equipment.json` | ファイル | 改修履歴 |
-| `battle_logs/` | ディレクトリ | 出撃記録群 |
-| `raw_api/` | ディレクトリ | 生 API ダンプ |
-| `senka_log.json` | ファイル | 戦果ログ |
-| `formation_memory.json` | ファイル | 陣形記憶 |
-
-### 同期後のデータ反映フロー
-
-```
-Sync Engine         GameState          Frontend
-    |                   |                  |
-    |-- download ------>|                  |
-    |   (remote files)  |                  |
-    |                   |                  |
-    |-- reload_game_state()                |
-    |   quest_progress  |                  |
-    |   improved_equip  |                  |
-    |   battle_logs     |                  |
-    |                   |                  |
-    |-- emit("drive-data-updated") ------->|
-    |                   |                  |
-    |                   |    invoke("get_quest_progress")
-    |                   |<--------------------|
-    |                   |-- response -------->|
-    |                   |                  |
-    |                   |    refreshBattleLogs()
-    |                   |<--------------------|
-    |                   |-- response -------->|
-```
-
----
-
-## 付録: 主要ソースファイルマップ
-
-| ファイル | 役割 |
-|---------|------|
-| `src-tauri/src/lib.rs` | アプリ初期化、プロキシ起動、GameState 管理 |
-| `src-tauri/src/proxy/mod.rs` | hudsucker MITM プロキシ、API 傍受 |
-| `src-tauri/src/api/mod.rs` | process_api() メインディスパッチ |
-| `src-tauri/src/api/battle.rs` | 戦闘 API サブディスパッチ |
-| `src-tauri/src/api/models/` | GameState / wire DTO / frontend summary / AirBase view定義 |
-| `src-tauri/src/api/fleet.rs` | 編成変更処理 |
-| `src-tauri/src/api/ship.rs` | 艦船データ処理 |
-| `src-tauri/src/battle_log/mod.rs` | BattleLogger、SortieRecord 定義 |
-| `src-tauri/src/battle_log/storage.rs` | 出撃記録のディスク I/O |
-| `src-tauri/src/battle_log/parser.rs` | 戦闘データパーサー |
-| `src-tauri/src/commands.rs` | Tauri コマンド (フロントエンド API) |
-| `src-tauri/src/improvement/mod.rs` | 改修データ・永続化 |
-| `src-tauri/src/quest_progress/mod.rs` | 任務進捗追跡・永続化 |
-| `src-tauri/src/senka/mod.rs` | 戦果トラッカー |
-| `src-tauri/src/drive_sync/` | Google Drive 同期エンジン |
-| `src-tauri/src/game_window/` | ゲーム画面 WebView 管理（共通flow + OS固有設定） |
-| `src/App.tsx` | フロントエンド: イベントリスナー + Tauri コマンド呼出 |
+## 2. プロキシ段
+
+- 起動は `proxy::start_proxy`。`127.0.0.1:19080` を試し、使えなければ OS 割り当てポート（`bind_proxy_listener`）。確保したリスナーをそのまま hudsucker に渡す（再バインドしない）。
+- MITM 対象の判定は `should_intercept`（[architecture.md](./architecture.md) 9 章）。
+- リクエストとレスポンスの対応付けは `RequestDataMap`（`HashMap<SocketAddr, (uri, body)>`）。`handle_request` でクライアントアドレスをキーに保存し、`handle_response` で取り出して削除する。対応が見つからないときは空の URI として扱い、キャッシュ側の分岐に入る（`/kcs2/` を含まないので何もしない）。
+- `handle_api_response`:
+  1. URI から `/kcsapi/` 以降を切り出し、クエリ文字列を落としてエンドポイント名にする。
+  2. ボディを読み切る。`content-encoding` に `gzip` を含めば `decompress_gzip`（失敗時は元のバイト列のまま続行）。
+  3. 先頭の `svdata=` を除去。
+  4. `api::process_api` を呼び、`kancolle-api` を emit。
+  5. 元のバイト列（圧縮されたまま）でレスポンスを組み立て直してゲームへ返す。
+- `maybe_cache_resource`: ステータス 200 かつパスに `/kcs2/` を含み、キャッシュ先にまだファイルが無いものだけ保存する。gzip / brotli は展開して保存。書き込みは `tokio::spawn` で応答を待たせない。既にあるファイルは上書きしない。
+
+## 3. 順序保証（ApiDispatcher）
+
+`api::process_api` は `ApiWorkItem { endpoint, json, request_body }` を `mpsc::unbounded_channel` に送るだけで戻る。受信側は1タスクで、1件ずつ ④〜⑧ を終えてから次を取り出す。raw 保存が遅くても後続のレスポンスが先に状態へ反映されることはない。
+
+ロックの取り方:
+
+| 区間 | ロック | していること |
+|---|---|---|
+| ⑤ パース | なし | JSON → `ParsedApi` |
+| ⑥ | `GameStateInner` write（短時間） | raw ファイル名と連番の確保のみ |
+| ⑦ | なし | raw ファイル書き込み |
+| ⑧ | `GameStateInner` write | 状態更新。この中で同期的なファイル保存（改修履歴・陣形記憶・任務進捗・戦闘ログ）と emit、オーバーレイ WebView への eval も行う |
+
+画面推定（④）だけは `AppState.navigation` の `std::sync::Mutex` を使い、`GameState` のロックとは独立している。
+
+## 4. GameState 更新の型
+
+| 型 | 例 |
+|---|---|
+| 全置換 | `api_start2/getData`（master）、`api_port/port`（`profile.ships` / `fleets`）、`slot_item` / `require_info`（`profile.slotitems`） |
+| 差分 | `ship3` / `ship_deck` / `slot_deprive` / `slot_exchange_index` / `powerup` / `getship`（該当艦だけ入れ替え）、`hensei/change`、`destroyship` / `destroyitem2`、`createitem`、`remodel_slot` |
+| キャッシュの書き換え | `material` / `ndock` / 戦闘結果の HP は `sortie.last_port_summary` を直接書き換えて `port-data` を再送 |
+| ロガー委譲 | 出撃系は `battle_log::BattleLogger`（`on_sortie_start` / `on_map_next` / `on_battle` / `on_midnight_battle` / `on_battle_result` / `on_port`）。詳細は [battle-log.md](./battle-log.md) |
+
+`fleet::emit_fleet_update` は編成・装備系の差分 API の共通出口で、`profile` から `FleetSummary` を作り直して `fleet-updated` を送る。艦隊名と遠征情報はレスポンスに含まれないため `last_port_summary` の値を引き継ぐ。その後 `nozaki_timer::sync` を呼ぶ。
+
+## 5. イベント（Rust → フロントエンド）
+
+イベント名の正は `src-tauri/src/events.rs`、フロントエンド側は `src/constants.ts::EVENTS`。両者の一致は `events.rs` のテスト `frontend_event_registry_stays_in_sync` が確認する。
+
+| イベント | ペイロード | 発行箇所 | 主な購読側 |
+|---|---|---|---|
+| `proxy-ready` | `u16` | `lib.rs` setup | `App.tsx` |
+| `kancolle-api` | `{ endpoint }` | `proxy::handle_api_response`（全 API） | `App.tsx`, `DebugTab` |
+| `port-data` | `PortSummary` | `port::process_port`、`dispatch`（material / ndock）、`battle`（battleresult） | `App.tsx` |
+| `fleet-updated` | `Vec<FleetSummary>` | `fleet::emit_fleet_update` | `App.tsx` |
+| `sortie-update` | `SortieRecordSummary` | `battle::process_battle`（start / next / battleresult） | `App.tsx`, `EventTab` |
+| `sortie-complete` | `SortieRecordSummary` | `port::process_port`（出撃中だった場合） | `App.tsx`, `EventTab` |
+| `quest-list-updated` | `Vec<ActiveQuestDetail>` | `quest::process_questlist`、`dispatch`（stop / clearitemget） | `App.tsx` |
+| `quest-started` / `quest-stopped` | `i32` | `dispatch` | `SortieQuestChecker` |
+| `quest-progress-updated` | `Vec<QuestProgressSummary>` | `battle`（battleresult）、`battle/exercise.rs`、`commands::update_quest_progress` / `clear_quest_progress` | `App.tsx` |
+| `quest-filters-changed` | `{ period, category }` | `api/screen.rs`、`mouse_hook.rs` | `DebugTab` |
+| `senka-updated` | `SenkaSummary` | `port`、`battle`、`battle/exercise.rs`、`dispatch`（clearitemget / ranking）、`drive_sync/engine.rs` | `App.tsx` |
+| `improvement-updated` | `()` | `dispatch`（remodel_slot 成功） | `ImprovementTab` |
+| `air-base-updated` | `Vec<AirBase>` | `air_corps::emit_air_base_update` | `KantaiView` |
+| `event-map-updated` | `Vec<EventMapStatus>` | `dispatch`（mapinfo / select_eventmap_rank）、`battle`（暫定ゲージ） | `EventTab` |
+| `management-tab-requested` | タブ名 `String` | `window_toggle::toggle_view` | `useManagementTab` |
+| `overlay-settings-changed` | `()` | `control_bar::notify_overlay_settings` | `OverlaySettingsTab` |
+| `screen-changed` | 画面名 `String` | `api/screen.rs`、`mouse_hook.rs` | `DebugTab` |
+| `fleet-view-changed` | `Option<u32>` | `api/screen.rs`、`mouse_hook.rs` | `KantaiView`, `DebugTab` |
+| `drive-sync-status` | `SyncStatus` | `drive_sync/engine.rs` | `App.tsx` |
+| `drive-data-updated` | `()` | `drive_sync/engine.rs` | `App.tsx` |
+| `click-event` | クリック情報 | `mouse_hook.rs` | `DebugTab` |
+| `click-screenshot` | スクリーンショット情報 | `mouse_hook.rs`（debug ビルドのみ。定数も `#[cfg(debug_assertions)]`） | `DebugTab` |
+
+`events.rs` に無い名前で発行されているものが1つある: `battle::process_battle` の `api_req_map/start` が文字列リテラル `"sortie-start"`（`{ in_sortie: true }`）を emit する。`src/` と `public/` にこの名前の購読は無い。
+
+オーバーレイ系（`game-overlay`、`formation-hint` など）は Tauri イベントではなく、Rust から WebView へ `eval` で関数を呼ぶ（`window.showTaihaWarning(...)`、`window.updateMinimap(...)`、`window.hideMinimap()` など）。詳細は [overlay.md](./overlay.md)。
+
+## 6. 代表的な流れ
+
+### 6.1 母港（`api_port/port`）
+
+`port::process_port` の順序:
+
+1. 出撃中なら `battle_logger.on_port()` で確定 → `battle_logs/{id}.json` を同期通知 → `sortie-complete` → ミニマップと戦闘情報オーバーレイを隠す。
+2. `quest_progress::check_resets`。
+3. `profile.ships` / `fleets` / `combined_flag` を置換 → `nozaki_timer::sync(PortRefresh)`。
+4. `FleetSummary`（ダメコン・司令部施設・特殊装備・先制対潜・遠征）と `DockSummary` を組み立て、`PortSummary` を `sortie.last_port_summary` に保持して `port-data`。
+5. `api_basic.api_experience` から提督経験値を取り `senka.update_experience` → `senka-updated`（変化またはチェックポイント通過時は同期通知）。
+
+### 6.2 出撃
+
+| API | 状態更新 | emit / 表示 |
+|---|---|---|
+| `api_req_map/start` | 退避記録クリア、基地航空隊の攻撃履歴クリア、`on_sortie_start` | `air-base-updated`（クリアした場合）、`sortie-start`、`sortie-update`、ミニマップ、陣形ヒント |
+| `api_req_map/next` | `pending_escape_ship_ids` クリア、`on_map_next`、1-6 ゴール（`api_event_id == 9`）で EO 戦果加算 | 大破進撃警告、陣形ヒント（警告表示時は出さない）、`sortie-update`、ミニマップ、`senka-updated` |
+| 昼戦 | `on_battle`、基地航空隊の損耗反映、陣形記憶の保存 | `air-base-updated`、陣形ヒントを隠す、戦闘情報オーバーレイ |
+| 夜戦 | `on_midnight_battle` | 夜戦開始型（`sp_midnight` / `ec_night_to_day`）のみ戦闘情報オーバーレイ |
+| `goback_port` | `pending_escape_ship_ids` を `escaped_ship_ids` へ確定 | なし |
+| `battleresult` | `on_battle_result`、退避候補の記録、艦 HP 反映、任務進捗、イベントゲージ暫定値、戦果 | `port-data`、`quest-progress-updated`、`event-map-updated`、`senka-updated`、`sortie-update`、ミニマップ |
+| `api_port/port` | 6.1 | `sortie-complete`、`port-data` |
+
+### 6.3 編成・装備の変更
+
+`hensei/change` はレスポンスに `api_data` が無く、リクエストボディ（`api_id` / `api_ship_idx` / `api_ship_id`）だけで `profile.fleets` を更新する。装備変更（`slotset` など）はログのみで、続いて届く `ship3` / `ship_deck` で艦データを更新する。いずれも最後は `fleet-updated`。
+
+## 7. フロントエンドからの取得（invoke）
+
+イベントは「変わった」ことと要約を運び、一覧系は invoke で都度取得する。コマンド全件は [api-intercept.md](./api-intercept.md) 6 章。
+
+| 種類 | 例 | ロック |
+|---|---|---|
+| 読み取り | `get_ship_list`、`get_equipment_list`、`get_battle_logs`、`get_air_bases`、`get_event_map_statuses`、`get_improvement_list` | `GameStateInner` read |
+| 読み取りだが write | `get_quest_progress`（欠けた進捗の移行と保存を行うため） | write |
+| 判定 | `check_expedition_cmd`、`check_sortie_quest_cmd`、`check_map_recommendation_cmd`（`fleet_index` は 0 始まり） | read |
+| 静的データ | `get_expeditions`、`get_sortie_quests`、`get_map_recommendations` | なし |
+| 更新 | `update_quest_progress`、`clear_*`、`set_raw_api_enabled` | write |
+| 実行時状態 | `get_proxy_port`、`get_current_screen`、`get_current_fleet`、`get_quest_filters` | `AppState` の Mutex |
+
+## 8. 保存と同期
+
+| データ | ファイル | 書き込む契機 | 同期通知 |
+|---|---|---|---|
+| 出撃記録 | `sync/battle_logs/{id}.json` | `BattleLogger`（[battle-log.md](./battle-log.md)） | 母港帰投時 |
+| 任務進捗 | `sync/quest_progress.json` | 戦闘結果・演習結果・手動更新・リセット | 戦闘結果・演習結果で変化時 |
+| 改修履歴 | `sync/improved_equipment.json` | `remodel_slot` 成功 | あり |
+| 戦果 | `sync/senka_log.json` | `SenkaTracker` | 変化時 |
+| 陣形記憶 | `sync/formation_memory.json` | 昼戦 API | あり |
+| raw API | `sync/raw_api/*.json` | 全 API（有効時） | 保存成功ごと |
+| 設定 | `local/*` | 各設定コマンド | 対象外 |
+| Cookie | `local/dmm_cookies.json` | `dmm.com` を含む URL への遷移の3秒後、ゲームウィンドウを閉じるとき、アプリ終了時 | 対象外 |
+
+同期通知は `api::notify_sync`（`sync_notifier` があれば `SyncCommand::UploadChanged` を `try_send`。チャネルが詰まっていれば捨てる）。同期エンジン側の動作・競合解決・リモート反映後の再読込は [drive-sync.md](./drive-sync.md)。

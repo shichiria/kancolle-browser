@@ -1,617 +1,189 @@
-<!-- AUTO-GENERATED from source code -->
+# Google Drive 同期
 
-# Google Drive 同期（Drive Sync）詳細設計
+最終照合: 2026-12-20 / 2cfd838
 
-## 概要
+アプリデータの `sync/` 配下を、利用者の Google Drive 上のフォルダ `KanColle Browser Sync` と双方向に同期する。実装は `src-tauri/src/drive_sync/`（`mod.rs` / `auth.rs` / `engine.rs` / `files.rs`）、入口のコマンドは `src-tauri/src/commands.rs`、画面は設定タブ（`src/components/settings/SettingsTab.tsx`）。
 
-Google Drive を介した複数端末間のデータ同期機能。OAuth 2.0 による認証、tokio バックグラウンドタスクによる非同期同期エンジン、タイムスタンプベースの競合解決を実装。
+照合に使った PC のアプリデータには `google_drive_token.json` も `sync_manifest.json` も無く、この資料は実機での同期動作ではなくコードの読解に基づく。
 
----
+## 1. 構成
 
-## 1. アーキテクチャ概要
+| 要素 | 場所 | 役割 |
+|---|---|---|
+| 同期対象の定義 | `mod.rs` の `SYNC_TARGETS` | 対象ファイル・ディレクトリの一覧 |
+| マニフェスト | `mod.rs` の `SyncManifest` / `load_manifest` / `save_manifest` | 前回同期時の状態を `sync_manifest.json` に保存 |
+| 認証 | `auth.rs` | OAuth2 の実行、トークンの保存・復元・削除 |
+| エンジン | `engine.rs` の `start_sync_engine` / `run_sync_loop` | tokio タスク 1 本。コマンド受信と定期ポーリング |
+| Drive API | `files.rs` | フォルダ確保、一覧、アップロード、ダウンロード |
+| 通知口 | `api/mod.rs` の `notify_sync`、`GameStateInner.sync_notifier` | 保存直後のアップロード依頼 |
 
-```
-┌─────────────────────────────────────────────────────────┐
-│ Frontend (SettingsTab)                                   │
-│   drive_login → drive_logout → drive_force_sync          │
-│   ← drive-sync-status (event)                            │
-│   ← drive-data-updated (event)                           │
-└─────────┬───────────────────────────────────────────────┘
-          │ Tauri IPC
-┌─────────▼───────────────────────────────────────────────┐
-│ Commands (commands.rs)                                   │
-│   drive_login / drive_logout / get_drive_status /        │
-│   drive_force_sync                                       │
-└─────────┬───────────────────────────────────────────────┘
-          │ mpsc::Sender<SyncCommand>
-┌─────────▼───────────────────────────────────────────────┐
-│ Sync Engine (engine.rs) — tokio::spawn バックグラウンド  │
-│   run_sync_loop:                                         │
-│     - 初期 full_sync                                     │
-│     - コマンド受信 (UploadChanged / FullSync / Shutdown) │
-│     - 5分間隔ポーリング                                   │
-└─────────┬───────────────────────────────────────────────┘
-          │ Google Drive API
-┌─────────▼───────────────────────────────────────────────┐
-│ Files (files.rs) — DriveHub ラッパー                     │
-│   ensure_sync_folder / ensure_subfolder /                │
-│   upload_file / download_file / list_files / delete_file │
-└─────────────────────────────────────────────────────────┘
-```
+エンジンへの指示は `mpsc` チャネル（容量 64）で送る `SyncCommand`:
 
----
+| コマンド | 送る側 | 動作 |
+|---|---|---|
+| `UploadChanged(Vec<String>)` | `notify_sync`、`ApiDispatcher`（生 API ダンプ） | 指定ファイルだけアップロード |
+| `FullSync` | `drive_force_sync` | 全対象の双方向同期 |
+| `Shutdown` | `drive_logout` | ループ終了 |
 
-## 2. OAuth2 認証: auth.rs
+## 2. 認証
 
-### 認証方式
+- 方式: `yup_oauth2::InstalledFlowAuthenticator`、`InstalledFlowReturnMethod::HTTPRedirect`（リダイレクト先 `http://localhost`）。同意画面は `BrowserFlowDelegate` が `open::that(url)` で既定ブラウザに開く。
+- スコープ: `https://www.googleapis.com/auth/drive.file`（このアプリが作成したファイルだけにアクセス）。`auth.rs` と `files.rs` の両方に同じ定数 `DRIVE_SCOPE` がある。
+- クライアント ID / シークレット: ソースには書かない。ビルド時の環境変数 `KANCOLLE_GOOGLE_CLIENT_ID` / `KANCOLLE_GOOGLE_CLIENT_SECRET` を `option_env!` で埋め込む。未設定または空なら `client_credentials()` が `None` を返し、`drive_login` は「Google Drive sync is not available in this build.」で失敗、起動時の自動復元も行わない。
+- トークン: `<データディレクトリ>/google_drive_token.json`（`persist_tokens_to_disk`。更新も `yup_oauth2` が行う）。`sync/` や `local/` の外、データディレクトリ直下に置かれる。
+- ログアウト: `auth::logout` がトークンファイルを削除する。`sync_manifest.json` と `sync/` のデータは残す。
 
-- **InstalledFlowAuthenticator** (yup_oauth2) を使用
-- ブラウザを自動で開いてユーザー同意を取得（`open::that(url)`）
-- HTTPリダイレクト (`http://localhost`) でトークンを受け取り
+| 関数 | 用途 |
+|---|---|
+| `client_credentials()` | 埋め込み済みの資格情報を返す |
+| `authenticate(client_id, client_secret, data_dir)` | ブラウザを開いて認証し、トークン取得まで待つ |
+| `try_restore_auth(...)` | トークンファイルがあれば対話なしで復元。失敗したら `None` |
+| `logout(data_dir)` | トークンファイルを削除 |
 
-### スコープ
+## 3. 同期が始まる契機
 
-```
-https://www.googleapis.com/auth/drive.file
-```
+| 契機 | 場所 | 内容 |
+|---|---|---|
+| 起動時 | `lib.rs` の `setup` | 資格情報があり `try_restore_auth` が成功したらエンジンを起動し `sync_notifier` に登録 |
+| ログイン | `drive_login` | 認証後にエンジンを起動 |
+| エンジン起動直後 | `run_sync_loop` | フォルダ確保 → 全対象の同期を 1 回 |
+| 定期 | `POLL_INTERVAL` = 300 秒 | 全対象の同期 |
+| 手動 | 設定タブ「手動同期」→ `drive_force_sync` | `FullSync` を送る |
+| データ保存時 | `notify_sync` など | `UploadChanged` を `try_send`（下表） |
 
-- `drive.file` スコープ: アプリが作成したファイルのみアクセス可能（全ドライブアクセスではない）
+`UploadChanged` を送る箇所:
 
-### クレデンシャル
+| 対象 | 送るタイミング | 場所 |
+|---|---|---|
+| `battle_logs/<id>.json` | 出撃後に母港へ戻り記録を確定したとき | `api/port.rs` の `process_port` |
+| `senka_log.json` | 母港更新、戦闘結果、1-6 ゴール、演習、任務報酬など戦果が変わったとき | `api/port.rs`、`api/battle.rs`、`api/battle/exercise.rs`、`api/dispatch.rs` |
+| `quest_progress.json` | 戦闘・演習で進捗が変わったとき | `api/battle.rs`、`api/battle/exercise.rs` |
+| `formation_memory.json` | 陣形の記憶を更新したとき | `api/battle.rs` |
+| `improved_equipment.json` | 改修を記録したとき | `api/dispatch.rs` |
+| `raw_api/<ファイル名>` | 生 API ダンプを 1 件保存するたび（全ログ保存が ON のとき） | `api/mod.rs` の `ApiDispatcher::start` |
 
-```rust
-const GOOGLE_CLIENT_ID: Option<&str> = option_env!("KANCOLLE_GOOGLE_CLIENT_ID");
-const GOOGLE_CLIENT_SECRET: Option<&str> = option_env!("KANCOLLE_GOOGLE_CLIENT_SECRET");
-```
+送らない操作: 画面からの進捗手動変更（`update_quest_progress`）と設定タブの各クリア。これらは次回の全対象同期で拾われる。
 
-- Desktop app 向けの OAuth クレデンシャルをビルド環境から注入する
-- `client_credentials()` で取得。未設定または空の場合は `None` を返し同期不可
-- 漏えい時はGoogle Cloud Consoleでクライアントをローテーションして再ビルドする
+`try_send` はチャネルが満杯だと依頼を捨てる。捨てられた分も次回の全対象同期でハッシュ差分として検出される。
 
-### トークン永続化
+## 4. 同期対象
 
-- ファイル: `{data_dir}/google_drive_token.json`
-- `yup_oauth2::InstalledFlowAuthenticator` の `persist_tokens_to_disk()` で自動管理
-- トークンのリフレッシュも自動
+`sync/` からの相対パス。上から順に処理する。
 
-### 公開API
+| 対象 | 種別 | 中身 |
+|---|---|---|
+| `quest_progress.json` | ファイル | 任務進捗 |
+| `improved_equipment.json` | ファイル | 改修履歴 |
+| `battle_logs` | ディレクトリ | 出撃記録（1 出撃 1 ファイル） |
+| `raw_api` | ディレクトリ | 生 API ダンプ |
+| `senka_log.json` | ファイル | 戦果ログ |
+| `formation_memory.json` | ファイル | 陣形の記憶 |
 
-```rust
-/// ブラウザを開いてOAuth認証を実施（初回 or トークン期限切れ時）
-pub async fn authenticate(
-    client_id: &str,
-    client_secret: &str,
-    data_dir: &Path,
-) -> Result<DriveAuthenticator, String>
+ディレクトリは直下のファイルだけを対象にする（再帰しない）。対象を増やすときは `SYNC_TARGETS` に 1 行足す。`local/` 配下（設定フラグ、Cookie、キャッシュ、ログ）は同期しない。全ファイルの一覧は [../CODEMAPS/data.md](../CODEMAPS/data.md)。
 
-/// キャッシュ済みトークンからの復元（起動時の自動復元用、ブラウザ不要）
-pub async fn try_restore_auth(
-    client_id: &str,
-    client_secret: &str,
-    data_dir: &Path,
-) -> Option<DriveAuthenticator>
-
-/// ログアウト（トークンファイル削除）
-pub fn logout(data_dir: &Path)
-```
-
-### 起動時の自動復元（lib.rs）
-
-```rust
-tauri::async_runtime::spawn(async move {
-    if let Some((client_id, client_secret)) = drive_sync::auth::client_credentials() {
-        if let Some(auth) = drive_sync::auth::try_restore_auth(...).await {
-            let sync_tx = drive_sync::engine::start_sync_engine(...).await;
-            inner.sync_notifier = Some(sync_tx);
-        }
-    }
-});
-```
-
-- アプリ起動時に非同期タスクとして実行
-- キャッシュトークンがあれば自動的に同期エンジンを開始
-
----
-
-## 3. 同期エンジン: engine.rs
-
-### チャネル構成
-
-```rust
-pub enum SyncCommand {
-    UploadChanged(Vec<String>),  // 指定ファイルをアップロード
-    FullSync,                     // 完全同期（ダウンロード + アップロード）
-    Shutdown,                     // エンジン停止
-}
-```
-
-- `mpsc::channel::<SyncCommand>(64)` — バッファサイズ64
-- `Sender` は `GameStateInner.sync_notifier` に格納
-
-### start_sync_engine()
-
-```rust
-pub async fn start_sync_engine(
-    app: AppHandle,
-    data_dir: PathBuf,
-    auth: DriveAuthenticator,
-) -> mpsc::Sender<SyncCommand>
-```
-
-1. mpsc チャネルを作成
-2. `files::build_hub(auth)` で DriveHub を構築
-3. `tokio::spawn` でバックグラウンドタスクを起動
-4. `Sender` を返却
-
-### run_sync_loop() メインループ
-
-```rust
-loop {
-    tokio::select! {
-        cmd = rx.recv() => {
-            // コマンド処理
-            UploadChanged(paths) → 各ファイルを個別アップロード
-            FullSync → full_sync() 実行
-            Shutdown | None → break
-        }
-        _ = interval.tick() => {
-            // 5分間隔ポーリング → full_sync()
-        }
-    }
-}
-```
-
-### ポーリング間隔
-
-```rust
-const POLL_INTERVAL: Duration = Duration::from_secs(300);  // 5分
-```
-
-### ステータス通知
-
-```rust
-fn emit_status(app, syncing, last_sync, error) {
-    app.emit("drive-sync-status", SyncStatus { ... });
-}
-```
-
-```rust
-pub struct SyncStatus {
-    pub authenticated: bool,
-    pub email: Option<String>,
-    pub syncing: bool,
-    pub last_sync: Option<String>,
-    pub error: Option<String>,
-}
-```
-
----
-
-## 4. 同期ターゲット: mod.rs
-
-### SyncTarget 定義
-
-```rust
-pub struct SyncTarget {
-    pub relative: &'static str,  // sync/ 内の相対パス
-    pub is_dir: bool,            // ディレクトリか単一ファイルか
-}
-```
-
-### 同期対象一覧
-
-```rust
-pub const SYNC_TARGETS: &[SyncTarget] = &[
-    SyncTarget { relative: "quest_progress.json",       is_dir: false },
-    SyncTarget { relative: "improved_equipment.json",    is_dir: false },
-    SyncTarget { relative: "battle_logs",                is_dir: true  },
-    SyncTarget { relative: "raw_api",                    is_dir: true  },
-    SyncTarget { relative: "senka_log.json",             is_dir: false },
-    SyncTarget { relative: "formation_memory.json",      is_dir: false },
-];
-```
-
----
-
-## 5. SyncManifest（同期メタデータ）
-
-### 構造
-
-```rust
-pub struct SyncManifest {
-    pub files: HashMap<String, SyncFileEntry>,  // 相対パス → ファイルメタデータ
-    pub drive_folder_id: Option<String>,        // ルートフォルダID
-    pub subfolder_ids: HashMap<String, String>, // "battle_logs" → Drive folder ID
-    pub last_full_sync: Option<DateTime<Utc>>,  // 最後の完全同期時刻
-}
-
-pub struct SyncFileEntry {
-    pub drive_file_id: String,              // Drive ファイルID
-    pub remote_modified: DateTime<Utc>,     // Drive 上の更新時刻
-    pub local_modified: DateTime<Utc>,      // ローカルの更新時刻（前回同期時）
-    pub content_hash: String,               // MD5ハッシュ
-}
-```
-
-### 永続化
-
-- ファイル: `{data_dir}/sync_manifest.json`
-- `load_manifest()` / `save_manifest()` で読み書き
-
----
-
-## 6. Google Drive フォルダ構造
+Drive 側の構造:
 
 ```
-Google Drive/
-└── KanColle Browser Sync/        ← ルートフォルダ (drive_folder_id)
-    ├── quest_progress.json
-    ├── improved_equipment.json
-    ├── senka_log.json
-    ├── formation_memory.json
-    ├── battle_logs/              ← サブフォルダ (subfolder_ids["battle_logs"])
-    │   ├── 2026-03-01.json
-    │   └── ...
-    └── raw_api/                  ← サブフォルダ (subfolder_ids["raw_api"])
-        ├── api_port_port_1234567890.json
-        └── ...
+KanColle Browser Sync/        ← ensure_sync_folder（名前で検索、無ければ作成）
+├── quest_progress.json
+├── improved_equipment.json
+├── senka_log.json
+├── formation_memory.json
+├── battle_logs/              ← ensure_subfolder
+└── raw_api/
 ```
 
----
-
-## 7. ファイル操作: files.rs
-
-### Hub 型
-
-```rust
-type Connector = hyper_rustls::HttpsConnector<...>;
-pub type Hub = DriveHub<Connector>;
-
-pub fn build_hub(auth: DriveAuthenticator) -> Hub {
-    // hyper_util + hyper_rustls でHTTPSクライアント構築
-    DriveHub::new(client, auth)
-}
-```
-
-### フォルダ操作
-
-```rust
-/// ルートフォルダ "KanColle Browser Sync" を検索 or 作成
-pub async fn ensure_sync_folder(hub: &Hub) -> Result<String, String>
-
-/// サブフォルダを検索 or 作成
-pub async fn ensure_subfolder(hub: &Hub, parent_id: &str, name: &str) -> Result<String, String>
-```
-
-### ファイル操作
-
-```rust
-/// ファイルをアップロード（新規作成 or 既存更新）
-pub async fn upload_file(
-    hub: &Hub,
-    parent_id: &str,
-    file_name: &str,
-    local_path: &Path,
-    existing_file_id: Option<&str>,  // Some → update, None → create
-) -> Result<(String, DateTime<Utc>), String>
-
-/// ファイルをダウンロード（alt=media でレスポンスボディから取得）
-pub async fn download_file(
-    hub: &Hub,
-    file_id: &str,
-    local_path: &Path,
-) -> Result<(), String>
-
-/// フォルダ内のファイル一覧を取得（ページネーション対応、1000件/ページ）
-pub async fn list_files(
-    hub: &Hub,
-    folder_id: &str,
-) -> Result<Vec<RemoteFile>, String>
-
-/// ファイル削除（削除同期は未実装 — エンジンは upload/download のみ。将来用APIラッパー）
-pub async fn delete_file(hub: &Hub, file_id: &str) -> Result<(), String>
-```
-
-### RemoteFile
-
-```rust
-pub struct RemoteFile {
-    pub id: String,
-    pub name: String,
-    pub modified_time: DateTime<Utc>,
-    pub md5: Option<String>,
-}
-```
-
----
-
-## 8. 同期アルゴリズム
-
-### full_sync() の処理フロー
-
-```
-1. 各 SyncTarget を順番に処理
-2. ファイルターゲット → sync_single_file()
-   ディレクトリターゲット → sync_directory()
-3. ダウンロードがあった場合:
-   a. reload_game_state() でメモリ上のデータをリロード
-   b. "drive-data-updated" イベントを発火
-```
-
-### sync_single_file() の競合解決
-
-```
-            ┌─────────────────┬───────────────────┐
-            │  リモートあり    │  リモートなし      │
-┌───────────┼─────────────────┼───────────────────┤
-│ ローカル  │ 変更比較         │ アップロード       │
-│ あり      │  → 競合解決      │                   │
-├───────────┼─────────────────┼───────────────────┤
-│ ローカル  │ ダウンロード     │ 何もしない         │
-│ なし      │                 │                   │
-└───────────┴─────────────────┴───────────────────┘
-```
-
-### 変更検出
-
-| チェック | 方法 |
-|----------|------|
-| ローカル変更 | MD5ハッシュがマニフェストと異なるか |
-| リモート変更 | Drive の modifiedTime がマニフェストより新しいか |
+## 5. マニフェスト
 
-### 競合解決（タイムスタンプ方式）
+`<データディレクトリ>/sync_manifest.json`。
 
-```
-if ローカル変更 && リモート変更:
-    if ローカルタイムスタンプ > リモートタイムスタンプ:
-        → ローカル優先（アップロード）
-    else:
-        → リモート優先（ダウンロード）
-elif ローカル変更:
-    → アップロード
-elif リモート変更:
-    → ダウンロード
-else:
-    → 何もしない
-```
+| フィールド | 内容 |
+|---|---|
+| `files` | 相対パス → `SyncFileEntry { drive_file_id, remote_modified, local_modified, content_hash }` |
+| `drive_folder_id` | ルートフォルダの ID |
+| `subfolder_ids` | `battle_logs` / `raw_api` → フォルダ ID |
+| `last_full_sync` | 全対象同期が最後に成功した時刻（UTC） |
 
-### sync_directory() の追加処理
+`content_hash` はローカルファイルの MD5。読み込みに失敗したマニフェストは空として扱う（`unwrap_or_default`）。保存の失敗は無視される。
 
-- ローカルにあってリモートにないファイル → アップロード
-- リモートにあってローカルにないファイル → ダウンロード
-- 両方にあるファイル → sync_single_file と同じロジック
+## 6. 全対象同期と競合解決
 
----
+`full_sync` は対象ごとに `sync_single_file` または `sync_directory` を呼ぶ。1 ファイルの判定:
 
-## 9. reload_game_state()
+| 状態 | 判定方法 |
+|---|---|
+| ローカル変更 | 現在の MD5 がマニフェストの `content_hash` と違う。マニフェストに無ければ変更扱い |
+| リモート変更 | Drive の `modifiedTime` がマニフェストの `remote_modified` より新しい。マニフェストに無ければ変更扱い |
 
-同期でダウンロードされたデータをメモリ上のゲーム状態に反映する関数。
+| ローカル | リモート | 動作 |
+|---|---|---|
+| あり・変更 | あり・変更 | 競合。ローカルの更新時刻 > リモートの `modifiedTime` ならアップロード、それ以外はダウンロード |
+| あり・変更 | あり・未変更 | アップロード（上書き） |
+| あり・未変更 | あり・変更 | ダウンロード（上書き） |
+| あり | なし | アップロード（新規作成） |
+| なし | あり | ダウンロード |
+| なし | なし | 何もしない |
 
-```rust
-async fn reload_game_state(app: &AppHandle) {
-    let game_state = app.state::<GameState>();
-    let mut state = game_state.inner.write().await;
+- 競合は内容の統合をせず、ファイル単位でどちらか一方を採る。負けた側の内容は失われる。
+- リモートのハッシュ（`md5Checksum`）は取得しているが比較に使っていない（`RemoteFile.md5` は未使用）。
+- 削除は同期しない。`files::delete_file` は未使用。片側で消したファイルは、もう片側に残っていれば次回の同期で復活する。設定タブの「戦闘ログ」「生APIダンプ」のクリアはローカルのディレクトリを空にするだけなので、Drive 側に残っていれば再ダウンロードされる。
 
-    // 1. 任務進捗をリロード
-    state.history.quest_progress = load_progress(&qp_path);
+### ダウンロード後の再読み込み
 
-    // 2. 改修装備履歴をリロード
-    state.history.improved_equipment = load_improved_history(&ie_path);
+ある対象でダウンロードが 1 件でも起きると、その対象の直後に `reload_game_state` を呼び、`drive-data-updated` を発火する（対象ごと。重い `raw_api` を待たずに画面へ反映するため）。
 
-    // 3. 戦闘ログをディスクからリロード
-    state.sortie.battle_logger.reload_from_disk();
-}
-```
+`reload_game_state` が読み直すもの: 任務進捗、改修履歴、出撃記録（`BattleLogger::reload_from_disk`）、戦果（`SenkaTracker::reload`）、陣形の記憶。最後に `senka-updated` を発火する。メモリ上の値を残すと、次のローカル保存でダウンロード結果を上書きしてしまうため全部読み直している。
 
-### リロードタイミング
+フロント側は `drive-data-updated` で任務進捗と戦闘ログを取り直し、`portDataVersion` を進める（`App.tsx`）。
 
-- `full_sync()` 内で各 `SyncTarget` の処理後、ダウンロードがあった場合に即座に実行
-- ターゲットごとに逐次実行することで、遅いターゲット（raw_api 等）を待たずにUIが更新される
+### 個別アップロード
 
-### イベント発火
+`upload_single_file` はファイルが無ければ何もしない。MD5 がマニフェストと同じなら送らない。マニフェストに `drive_file_id` があれば上書き、無ければ新規作成する。リモート側の変更は確認しない（確認は全対象同期で行う）。
 
-```rust
-if changed {
-    reload_game_state(app).await;
-    let _ = app.emit("drive-data-updated", ());
-}
-```
+## 7. 状態通知とエラー時の挙動
 
-- `drive-data-updated` イベントでフロントエンドに更新を通知
+エンジンは `drive-sync-status` で `SyncStatus { authenticated, email, syncing, last_sync, error }` を送る。`email` は常に `None`（Drive API から取っていない）。`last_sync` は RFC 3339 の UTC 文字列。
 
----
+| 失敗箇所 | 挙動 |
+|---|---|
+| フォルダ確保（起動直後） | `error` 付きの状態を送ってエンジンのタスクを終了する。`sync_notifier` は登録されたまま残る |
+| 起動直後の全対象同期 | `error` 付きの状態を送り、ループは続ける |
+| 手動同期 | `error` 付きの状態を送る |
+| 定期同期 | ログに警告を出すだけ。状態は `error` なしで送る |
+| 個別アップロード | ログに警告を出すだけ |
+| 全対象同期の途中 | 失敗した対象で打ち切り、後続の対象は処理しない。`last_full_sync` は更新しない |
 
-## 10. notify_sync()（即時アップロード通知）
+- 自動リトライは無い。次の契機（300 秒後の定期同期か手動同期）まで待つ。
+- `get_drive_status` はエンジンに問い合わせず、`sync_notifier` の有無を `authenticated`、マニフェストの `last_full_sync` を `last_sync` として返す。`syncing` は常に `false`、`error` は常に `None`。直前のエラーを後から取得する手段は無い。
+- 画面に出るエラーは `drive-sync-status` の `error` と、`drive_login` が返した文字列だけ。手動同期・ログアウトの失敗は `console.error` のみ。
 
-ゲーム内のデータ変更時に同期エンジンへアップロードを依頼する関数。
+## 8. コマンド
 
-```rust
-fn notify_sync(state: &GameStateInner, paths: Vec<&str>) {
-    if let Some(tx) = &state.sync_notifier {
-        let _ = tx.try_send(SyncCommand::UploadChanged(
-            paths.into_iter().map(|s| s.to_string()).collect(),
-        ));
-    }
-}
-```
+| コマンド | 動作 |
+|---|---|
+| `drive_login` | 資格情報の確認 → `authenticate` → エンジン起動 → `sync_notifier` に登録。操作ログに記録 |
+| `drive_logout` | `sync_notifier` を取り出してから `Shutdown` を送り、トークンを削除。チャネルの空き待ちの間は `GameState` のロックを持たない |
+| `get_drive_status` | 上記の簡易状態を返す |
+| `drive_force_sync` | `FullSync` を送る。未接続なら「Not connected to Google Drive」 |
 
-### 呼び出し箇所
+## 9. 画面（設定タブ「Google Drive 同期」）
 
-| 変更イベント | 通知されるファイル |
-|-------------|------------------|
-| 任務進捗更新 | `quest_progress.json` |
-| 改修実施 | `improved_equipment.json` |
-| 戦果変更 | `senka_log.json` |
-| 戦闘ログ追加 | `battle_logs/YYYY-MM-DD.json` |
-| 編成記憶更新 | `formation_memory.json` |
+| 状態 | 表示 |
+|---|---|
+| 未認証 | 説明文、エラー文（あれば）、「Googleでログイン」（処理中は「認証中」で無効） |
+| 認証済み | アカウント欄（`email` が無いので常に「認証済み」）、状態（同期中 / エラー: … / 変更待機中）、「手動同期」（同期中は無効）、「ログアウト」、最終同期（`last_sync` の文字列をそのまま表示） |
 
----
+`driveStatus` と `driveLoading` は `App.tsx` が持ち、`drive-sync-status` を常時購読する。設定タブを開いていなくても状態は更新されるが、設定タブ以外に同期状態やエラーを示す表示は無い。
 
-## 11. Tauri コマンド
+## 10. 秘密情報の扱い
 
-### drive_login
+- クライアント ID / シークレットはビルド環境から渡す。リポジトリと資料には値を書かない。
+- トークンは `google_drive_token.json` に平文で保存される。資料・ログ・報告へ転記しない。
+- `drive.file` スコープのため、Drive 上の他のファイルは読めない。
 
-```rust
-pub(crate) async fn drive_login(app: AppHandle, state: State<'_, GameState>) -> Result<(), String>
-```
+## 11. 未対応・制約
 
-1. `client_credentials()` でOAuth情報を取得
-2. `authenticate()` でブラウザ認証フロー実行
-3. `start_sync_engine()` でバックグラウンドタスク開始
-4. `sync_notifier` を GameState に格納
-
-### drive_logout
-
-```rust
-pub(crate) async fn drive_logout(state: State<'_, GameState>) -> Result<(), String>
-```
-
-1. `SyncCommand::Shutdown` を送信してエンジン停止
-2. `auth::logout()` でトークンファイル削除
-
-### get_drive_status
-
-```rust
-pub(crate) async fn get_drive_status(state: State<'_, GameState>) -> Result<SyncStatus, String>
-```
-
-- `sync_notifier` の有無で `authenticated` を判定
-- マニフェストから `last_full_sync` を取得
-
-### drive_force_sync
-
-```rust
-pub(crate) async fn drive_force_sync(state: State<'_, GameState>) -> Result<(), String>
-```
-
-- `SyncCommand::FullSync` をチャネルに送信
-
----
-
-## 12. フロントエンド: SettingsTab
-
-### ファイル構成
-
-| ファイル | 役割 |
-|----------|------|
-| `src/components/settings/SettingsTab.tsx` | 設定画面全体 |
-| `src/components/settings/SettingsTab.css` | スタイル |
-| `src/types/common.ts` | DriveStatus 型定義 |
-
-### DriveStatus 型
-
-```typescript
-interface DriveStatus {
-  authenticated: boolean;
-  email?: string;
-  syncing: boolean;
-  last_sync?: string;
-  error?: string;
-}
-```
-
-### Props
-
-```typescript
-interface SettingsTabProps {
-  driveStatus: DriveStatus;
-  driveLoading: boolean;
-  onDriveStatusChange: (status: DriveStatus) => void;
-  onDriveLoadingChange: (v: boolean) => void;
-  // ... 他の設定用props
-}
-```
-
-### UI 状態遷移
-
-```
-[未認証]
-  ├─ 説明テキスト「Google Driveと同期して、複数端末間でデータを共有できます。」
-  ├─ エラー表示（あれば）
-  └─ [Googleでログイン] ボタン
-       ↓ クリック
-  invoke("drive_login") → ブラウザ認証フロー
-       ↓ 成功
-[認証済み]
-  ├─ メールアドレス or 「認証済み」
-  ├─ ステータス: 「同期中」| 「エラー: ...」| 「変更待機中」
-  ├─ [手動同期] ボタン → invoke("drive_force_sync")
-  ├─ [ログアウト] ボタン → invoke("drive_logout")
-  └─ 最終同期時刻
-```
-
-### イベント監視（親コンポーネント）
-
-```typescript
-listen<DriveStatus>("drive-sync-status", (event) => {
-    setDriveStatus(event.payload);
-});
-
-listen("drive-data-updated", () => {
-    // ポートデータ等を再取得
-});
-```
-
-### CSS クラス
-
-| クラス | 用途 |
-|--------|------|
-| `.drive-sync-content` | 同期セクションのコンテナ |
-| `.drive-sync-btn` | ログイン/手動同期ボタン |
-| `.drive-sync-btn-sm` | 小型ボタン（手動同期/ログアウト） |
-| `.drive-sync-email` | メールアドレス表示（シアン色） |
-| `.drive-sync-status-value.syncing` | 同期中の状態表示（シアン色） |
-| `.drive-sync-status-value.error` | エラー状態表示（赤色） |
-| `.drive-sync-error` | エラーメッセージボックス |
-
----
-
-## 13. セキュリティ考慮
-
-- OAuth 2.0 の `drive.file` スコープにより、アプリが作成したファイルのみアクセス可能
-- トークンは `google_drive_token.json` にローカル保存（yup_oauth2 の標準機能）
-- ログアウト時にトークンファイルを物理削除
-- Client Secret はデスクトップアプリでは非機密（Google のガイドラインに準拠）
-
----
-
-## 14. データフロー全体図
-
-```
-[ゲームプレイ]
-     ↓ API傍受
-[データ変更] (任務/改修/戦果/戦闘ログ)
-     ↓ ファイル保存
-[sync/ ディレクトリ]
-     ↓ notify_sync()
-[SyncCommand::UploadChanged] → mpsc チャネル
-     ↓
-[Sync Engine (tokio task)]
-     ↓ upload_file()
-[Google Drive] ← "KanColle Browser Sync" フォルダ
-     ↓ 5分ポーリング or FullSync コマンド
-[Sync Engine]
-     ↓ download_file() (リモートが新しい場合)
-[sync/ ディレクトリ]
-     ↓ reload_game_state()
-[GameStateInner] (メモリ上のデータ更新)
-     ↓ emit("drive-data-updated")
-[Frontend] (UI再描画)
-```
-
----
-
-## 15. 関連ファイル一覧
-
-| ファイル | 役割 |
-|----------|------|
-| `src-tauri/src/drive_sync/mod.rs` | SyncTarget, SyncManifest, SyncCommand, SyncStatus 定義 |
-| `src-tauri/src/drive_sync/auth.rs` | OAuth2 認証フロー |
-| `src-tauri/src/drive_sync/engine.rs` | 同期エンジン（バックグラウンドタスク） |
-| `src-tauri/src/drive_sync/files.rs` | Google Drive API ラッパー |
-| `src-tauri/src/commands.rs` | Tauri コマンド（drive_login 等） |
-| `src-tauri/src/lib.rs` | 起動時の自動復元処理 |
-| `src-tauri/src/api/mod.rs` | notify_sync() 関数 |
-| `src/components/settings/SettingsTab.tsx` | 設定UI |
-| `src/components/settings/SettingsTab.css` | スタイル |
-| `src/types/common.ts` | DriveStatus 型定義 |
+- 削除の同期（6 章）。
+- 競合時の内容統合。同じ JSON を 2 台で更新すると片方が負ける。
+- ログアウト時にマニフェストを消さない。別アカウントでログインし直した場合に、前アカウントのフォルダ ID・ファイル ID を持ったままエンジンが動く（その場合の挙動は未確認）。
+- 複数端末を同時に起動したときの整合性の実測は未実施。

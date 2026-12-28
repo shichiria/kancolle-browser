@@ -1,11 +1,16 @@
 use log::{error, info, warn};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter};
 
 mod escape;
 mod exercise;
+mod taiha;
 #[cfg(test)]
 use escape::ship_ids as escape_ship_ids;
 pub(super) use exercise::process_exercise_result;
+pub(super) use taiha::publish as publish_taiha_ships;
+use taiha::{alert_enabled as taiha_alert_enabled, ships_at_risk as taiha_ships_at_risk};
+#[cfg(test)]
+use taiha::{is_exempt as is_taiha_warning_exempt, ships_in_fleets as taiha_ships_in_fleets};
 
 use super::air_corps;
 use super::battle_info;
@@ -13,7 +18,7 @@ use super::formation::{
     alert_formation_available, formation_name, hide_formation_hint, remember_selection,
     remembered_selection, show_formation_hint,
 };
-use super::minimap::update_minimap_overlay;
+use super::minimap::{battle_started, update_minimap_overlay};
 use super::models;
 use super::notify_sync;
 
@@ -23,12 +28,6 @@ pub(super) fn is_battle_endpoint(ep: &str) -> bool {
         || ep.starts_with("/kcsapi/api_req_sortie/")
         || ep.starts_with("/kcsapi/api_req_battle_midnight/")
         || ep.starts_with("/kcsapi/api_req_combined_battle/")
-}
-
-/// The escort-fleet flagship in a combined fleet cannot sink, so it must not
-/// trigger an advance warning even when its HP is at the taiha threshold.
-fn is_taiha_warning_exempt(is_combined: bool, fleet_index: usize, ship_index: usize) -> bool {
-    is_combined && fleet_index == 1 && ship_index == 0
 }
 
 /// Process battle-related API endpoints
@@ -125,104 +124,24 @@ pub(super) fn process_battle(
             }
         }
         "/kcsapi/api_req_map/next" => {
-            // Check for taiha (大破) ships advancing — warn the player
-            let mut taiha_shown = false;
-            let taiha_enabled = app
-                .try_state::<crate::AppState>()
-                .map(|s| {
-                    s.prefs
-                        .taiha_alert_enabled
-                        .load(std::sync::atomic::Ordering::Relaxed)
-                })
-                .unwrap_or(true);
-            if taiha_enabled {
-                if let Some(sortie) = state.sortie.battle_logger.active_sortie_ref() {
-                    let fleet_id = sortie.fleet_id as usize;
-                    let fleet_idx = fleet_id.saturating_sub(1);
-                    // Check main fleet + escort fleet (fleet 2) if combined
-                    // Combined fleet always uses fleets 0 (main) and 1 (escort)
-                    let fleet_indices: Vec<usize> = if sortie.is_combined {
-                        vec![0, 1]
-                    } else {
-                        vec![fleet_idx]
-                    };
-                    let mut taiha_names: Vec<String> = Vec::new();
-                    for &fi in &fleet_indices {
-                        if fi < state.profile.fleets.len() {
-                            let ship_ids = &state.profile.fleets[fi];
-                            for (i, &ship_id) in ship_ids.iter().enumerate() {
-                                if is_taiha_warning_exempt(sortie.is_combined, fi, i) {
-                                    info!(
-                                        "Ship {} is the combined escort flagship — skipping taiha warning",
-                                        ship_id
-                                    );
-                                    continue;
-                                }
-                                if state.sortie.escaped_ship_ids.contains(&ship_id) {
-                                    info!(
-                                        "Ship {} ({}) has retreated — skipping warning",
-                                        ship_id, i
-                                    );
-                                    continue;
-                                }
-                                if let Some(ship) = state.profile.ships.get(&ship_id) {
-                                    if ship.maxhp > 0
-                                        && ship.hp as f64 / ship.maxhp as f64 <= 0.25
-                                        && ship.hp > 0
-                                    {
-                                        let has_damecon = ship
-                                            .slot
-                                            .iter()
-                                            .chain(std::iter::once(&ship.slot_ex))
-                                            .any(|&slot_id| {
-                                                slot_id > 0
-                                                    && state
-                                                        .profile
-                                                        .slotitems
-                                                        .get(&slot_id)
-                                                        .and_then(|p| {
-                                                            state
-                                                                .master
-                                                                .slotitems
-                                                                .get(&p.slotitem_id)
-                                                        })
-                                                        .map(|m| m.icon_type == 14)
-                                                        .unwrap_or(false)
-                                            });
-                                        if has_damecon {
-                                            info!("Ship {} ({}) is taiha but has damecon — skipping warning", ship.name, i);
-                                        } else {
-                                            warn!("Ship {} ({}) is taiha (HP {}/{}) and advancing without damecon!", ship.name, i, ship.hp, ship.maxhp);
-                                            taiha_names.push(ship.name.clone());
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if !taiha_names.is_empty() {
-                        taiha_shown = true;
-                        warn!(
-                            "TAIHA ADVANCE WARNING: {} ships critically damaged: {:?}",
-                            taiha_names.len(),
-                            taiha_names
-                        );
-                        if let Some(overlay) = app.get_webview("game-overlay") {
-                            if let Some(win) = app.get_window("game") {
-                                if let Ok(size) = win.inner_size() {
-                                    let _ =
-                                        overlay.set_position(tauri::LogicalPosition::new(0.0, 0.0));
-                                    let _ = overlay.set_size(size);
-                                }
-                            }
-                            let ships_json = serde_json::to_string(&taiha_names)
-                                .unwrap_or_else(|_| "[]".to_string());
-                            let _ =
-                                overlay.eval(format!("window.showTaihaWarning({})", ships_json));
-                        }
-                    }
+            // Last chance to notice a 大破 ship: the player has already chosen to advance.
+            let taiha_names = if taiha_alert_enabled(app) {
+                taiha_ships_at_risk(state)
+            } else {
+                Vec::new()
+            };
+            let taiha_shown = !taiha_names.is_empty();
+            if taiha_shown {
+                warn!("Advancing with 大破 ships and no damage control: {taiha_names:?}");
+                if let Err(error) = crate::overlay::show_taiha_dialog(app, &taiha_names) {
+                    error!("Failed to show the 大破 warning: {error}");
                 }
-            } // taiha_enabled
+            }
+            // Still true after advancing, so the bar keeps showing it.
+            publish_taiha_ships(app, taiha_ships_at_risk(state));
+            // The previous battle says nothing about the next node.
+            hide_formation_hint(app);
+            battle_info::hide_battle_info_overlay(app);
 
             // Reaching map/next without goback_port means the player declined
             // the retreat offered by the previous battle result.
@@ -317,6 +236,7 @@ pub(super) fn process_battle(
         | "/kcsapi/api_req_combined_battle/each_battle"
         | "/kcsapi/api_req_combined_battle/each_battle_water"
         | "/kcsapi/api_req_combined_battle/ec_battle"
+        | "/kcsapi/api_req_combined_battle/airbattle"
         | "/kcsapi/api_req_combined_battle/ld_airbattle"
         | "/kcsapi/api_req_combined_battle/ld_shooting" => {
             match serde_json::from_value::<
@@ -325,6 +245,8 @@ pub(super) fn process_battle(
             {
                 Ok(resp) => {
                     if let Some(data) = resp.api_data {
+                        battle_started(app);
+                        taiha::load_damage_control(state, request_body);
                         state.sortie.battle_logger.on_battle(&data, json);
 
                         // Apply LBAS attack waves (api_air_base_attack[]) to the
@@ -447,6 +369,10 @@ pub(super) fn process_battle(
             {
                 Ok(resp) => {
                     if let Some(data) = resp.api_data {
+                        battle_started(app);
+                        if !state.sortie.battle_logger.is_fighting() {
+                            taiha::load_damage_control(state, request_body);
+                        }
                         state.sortie.battle_logger.on_midnight_battle(&data, json);
 
                         // Show battle info for night-start battles (sp_midnight, ec_night_to_day)
@@ -490,6 +416,7 @@ pub(super) fn process_battle(
                 info!("Retreat confirmed for ship IDs: {:?}", confirmed);
                 state.sortie.escaped_ship_ids.extend(confirmed);
             }
+            publish_taiha_ships(app, taiha_ships_at_risk(state));
         }
         // Battle results
         "/kcsapi/api_req_sortie/battleresult" | "/kcsapi/api_req_combined_battle/battleresult" => {
@@ -510,18 +437,7 @@ pub(super) fn process_battle(
                 Err(e) => error!("Failed to parse battleresult response: {}", e),
             }
 
-            let fleet_indices = state
-                .sortie
-                .battle_logger
-                .active_sortie_ref()
-                .map(|sortie| {
-                    if sortie.is_combined {
-                        vec![0, 1]
-                    } else {
-                        vec![(sortie.fleet_id as usize).saturating_sub(1)]
-                    }
-                })
-                .unwrap_or_default();
+            let fleet_indices = taiha::sortie_fleets(state);
             state.sortie.pending_escape_ship_ids = json
                 .get("api_data")
                 .map(|api_data| escape::ship_ids(&state.profile.fleets, &fleet_indices, api_data))
@@ -532,6 +448,8 @@ pub(super) fn process_battle(
                     state.sortie.pending_escape_ship_ids
                 );
             }
+
+            taiha::use_up_damage_control(state);
 
             // Update player ships HP from battle result and re-emit port-data
             if let Some(sortie) = state.sortie.battle_logger.active_sortie_ref() {
@@ -643,7 +561,7 @@ pub(super) fn process_battle(
                             b.enemy_ships
                                 .iter()
                                 .zip(b.enemy_hp.iter())
-                                .filter(|(_, hp)| hp.after <= 0)
+                                .filter(|(_, hp)| hp.before > 0 && hp.after <= 0)
                                 .filter_map(|(ship, _)| {
                                     master_ships.get(&ship.ship_id).map(|m| m.stype)
                                 })
@@ -725,6 +643,8 @@ pub(super) fn process_battle(
                     notify_sync(state, vec![crate::senka::SenkaTracker::sync_path()]);
                 }
             }
+
+            publish_taiha_ships(app, taiha_ships_at_risk(state));
 
             // Emit sortie-update event for real-time frontend updates
             if let Some(sortie) = state.sortie.battle_logger.active_sortie_ref() {

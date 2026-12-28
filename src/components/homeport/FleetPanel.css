@@ -88,7 +88,7 @@
 .fleet-no-detail {
   padding: 6px 8px;
   font-size: 10px;
-  color: #555;
+  color: #9097a8;
 }
 
 /* Ship row */
@@ -117,7 +117,7 @@
 
 .ship-lv {
   font-size: 9px;
-  color: #888;
+  color: #9097a8;
   width: 30px;
   min-width: 30px;
   text-align: right;

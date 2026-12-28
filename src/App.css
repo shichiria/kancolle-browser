@@ -23,110 +23,6 @@ html, body, #root {
   transform-origin: top left;
 }
 
-/* ── Toolbar ── */
-.toolbar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 8px;
-  background: #16213e;
-  border-bottom: 1px solid #0f3460;
-  min-height: 32px;
-  flex-shrink: 0;
-}
-
-.toolbar-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: #e94560;
-  margin-right: 12px;
-  white-space: nowrap;
-}
-
-.toolbar button {
-  padding: 3px 10px;
-  font-size: 11px;
-  background: #0f3460;
-  color: #e0e0e0;
-  border: 1px solid #1a4080;
-  border-radius: 3px;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.toolbar button:hover {
-  background: #1a4080;
-}
-
-.toolbar button:active {
-  background: #e94560;
-}
-
-.toolbar .status {
-  margin-left: auto;
-  font-size: 10px;
-  color: #888;
-}
-
-.toolbar .status.connected {
-  color: #4caf50;
-}
-
-.toolbar .status.ca-warning {
-  color: #ff9800;
-}
-
-.toolbar button.ca-btn {
-  background: #ff9800;
-  color: #000;
-  border-color: #ffa726;
-  font-weight: 600;
-}
-
-.toolbar button.ca-btn:hover {
-  background: #ffa726;
-}
-
-.toolbar button:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.game-zoom-select {
-  font-size: 11px;
-  padding: 2px 4px;
-  background: #0f3460;
-  color: #e0e0e0;
-  border: 1px solid #1a4080;
-  border-radius: 3px;
-  outline: none;
-  cursor: pointer;
-}
-
-.game-zoom-select:hover {
-  background: #1a4080;
-}
-
-.mute-btn {
-  padding: 2px 6px;
-  font-size: 13px;
-  background: #0f3460;
-  color: #e0e0e0;
-  border: 1px solid #1a4080;
-  border-radius: 3px;
-  cursor: pointer;
-  line-height: 1;
-}
-
-.mute-btn:hover {
-  background: #1a4080;
-}
-
-.mute-btn.muted {
-  background: rgba(233, 69, 96, 0.2);
-  border-color: rgba(233, 69, 96, 0.4);
-}
-
 /* ── Tab Bar ── */
 .tab-bar {
   display: flex;
@@ -141,7 +37,7 @@ html, body, #root {
   padding: 5px 16px;
   font-size: 11px;
   font-weight: 600;
-  color: #888;
+  color: #9097a8;
   background: transparent;
   border: none;
   border-bottom: 2px solid transparent;
@@ -180,6 +76,19 @@ html, body, #root {
   color: #e94560;
 }
 
+.proxy-status {
+  margin-left: auto;
+  align-self: center;
+  padding: 0 6px;
+  font-size: 10px;
+  color: #ff9800;
+  white-space: nowrap;
+}
+
+.proxy-status.connected {
+  color: #6f8fa8;
+}
+
 /* ── Main content ── */
 .main-content {
   display: flex;
@@ -195,7 +104,7 @@ html, body, #root {
   align-items: center;
   justify-content: center;
   flex: 1;
-  color: #555;
+  color: #9097a8;
   font-size: 12px;
   padding: 24px;
   text-align: center;
@@ -206,7 +115,7 @@ html, body, #root {
 .no-data {
   padding: 12px;
   text-align: center;
-  color: #555;
+  color: #9097a8;
   font-size: 11px;
 }
 

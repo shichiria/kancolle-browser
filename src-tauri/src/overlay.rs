@@ -27,6 +27,7 @@ pub(crate) fn set_formation_hint_enabled(
         "Formation hint set to {}",
         if enabled { "enabled" } else { "disabled" }
     );
+    crate::control_bar::notify_overlay_settings(&app);
     Ok(())
 }
 
@@ -52,6 +53,8 @@ pub(crate) fn set_taiha_alert_enabled(
         "Taiha alert set to {}",
         if enabled { "enabled" } else { "disabled" }
     );
+    crate::api::battle_info::refresh_taiha_notice(&app);
+    crate::control_bar::notify_overlay_settings(&app);
     Ok(())
 }
 
@@ -82,16 +85,15 @@ pub(crate) fn set_battle_info_enabled(
             crate::api::battle_info::show_battle_info_overlay(&app, &data);
         }
     } else {
-        // Hide but keep stored data (hide_battle_info_overlay clears it on port return)
-        if let Some(win) = app.get_window("battle-info") {
-            let _ = win.hide();
-        }
+        // Keep the stored data; hide_battle_info_overlay clears it on the next node.
+        crate::api::battle_info::clear_battle_info(&app);
     }
 
     info!(
         "Battle info overlay set to {}",
         if enabled { "enabled" } else { "disabled" }
     );
+    crate::control_bar::notify_overlay_settings(&app);
     Ok(())
 }
 
@@ -100,118 +102,186 @@ pub(crate) fn get_battle_info_enabled(state: State<AppState>) -> bool {
     state.prefs.battle_info_enabled.load(Ordering::Relaxed)
 }
 
-/// Show or hide the overlay webview.
 #[tauri::command]
-pub(crate) fn set_overlay_visible(app: tauri::AppHandle, visible: bool) -> Result<(), String> {
-    let overlay = app.get_webview("game-overlay").ok_or("Overlay not found")?;
-    if visible {
-        let win = app.get_window("game").ok_or("Game window not found")?;
-        let size = win.inner_size().map_err(|e| e.to_string())?;
-        overlay
-            .set_position(tauri::LogicalPosition::new(0.0, 0.0))
-            .map_err(|e| e.to_string())?;
-        overlay.set_size(size).map_err(|e| e.to_string())?;
-    } else {
-        overlay
-            .set_size(tauri::LogicalSize::new(1.0, 1.0))
-            .map_err(|e| e.to_string())?;
-    }
+pub(crate) fn set_fleet_cond_enabled(
+    app: tauri::AppHandle,
+    state: State<AppState>,
+    enabled: bool,
+) -> Result<(), String> {
+    state
+        .prefs
+        .fleet_cond_enabled
+        .store(enabled, Ordering::Relaxed);
+    crate::settings::persist_flag(&app, crate::settings::FLEET_COND_ENABLED, enabled)?;
+    crate::nozaki_timer::refresh_overlay(&app);
+    info!("Fleet Cond overlay set to {enabled}");
+    crate::control_bar::notify_overlay_settings(&app);
     Ok(())
 }
 
-/// Dismiss taiha overlay — restore minimap if active, otherwise hide overlay.
+#[tauri::command]
+pub(crate) fn get_fleet_cond_enabled(state: State<AppState>) -> bool {
+    state.prefs.fleet_cond_enabled.load(Ordering::Relaxed)
+}
+
+#[tauri::command]
+pub(crate) fn set_equipment_bonus_enabled(
+    app: tauri::AppHandle,
+    state: State<AppState>,
+    enabled: bool,
+) -> Result<(), String> {
+    state
+        .prefs
+        .equipment_bonus_enabled
+        .store(enabled, Ordering::Relaxed);
+    crate::settings::persist_flag(&app, crate::settings::EQUIPMENT_BONUS_ENABLED, enabled)?;
+    crate::equipment_bonus::invalidate();
+    crate::nozaki_timer::refresh_overlay(&app);
+    crate::control_bar::notify_overlay_settings(&app);
+    Ok(())
+}
+#[tauri::command]
+pub(crate) fn get_equipment_bonus_enabled(state: State<AppState>) -> bool {
+    state.prefs.equipment_bonus_enabled.load(Ordering::Relaxed)
+}
+
+#[tauri::command]
+pub(crate) fn set_support_timer_enabled(
+    app: tauri::AppHandle,
+    state: State<AppState>,
+    enabled: bool,
+) -> Result<(), String> {
+    state
+        .prefs
+        .support_timer_enabled
+        .store(enabled, Ordering::Relaxed);
+    crate::settings::persist_flag(&app, crate::settings::SUPPORT_TIMER_ENABLED, enabled)?;
+    crate::nozaki_timer::refresh_overlay(&app);
+    info!("Support timer overlay set to {enabled}");
+    crate::control_bar::notify_overlay_settings(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) fn get_support_timer_enabled(state: State<AppState>) -> bool {
+    state.prefs.support_timer_enabled.load(Ordering::Relaxed)
+}
+
+/// Geometry of the 1200x720 game canvas on screen.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct GameCanvas {
+    /// Inner position of the game window in physical pixels.
+    origin: (i32, i32),
+    scale: f64,
+    zoom: f64,
+}
+
+impl GameCanvas {
+    pub(crate) fn current(app: &tauri::AppHandle) -> Result<Self, String> {
+        let window = app.get_window("game").ok_or("Game window not found")?;
+        let origin = window.inner_position().map_err(|error| error.to_string())?;
+        Ok(Self {
+            origin: (origin.x, origin.y),
+            scale: window.scale_factor().unwrap_or(1.0),
+            zoom: game_zoom(app),
+        })
+    }
+
+    /// Screen position of a canvas point. The control bar above the canvas is
+    /// scaled by the page zoom too.
+    pub(crate) fn position(&self, x: f64, y: f64) -> tauri::PhysicalPosition<i32> {
+        let top = (CONTROL_BAR_HEIGHT + y) * self.zoom + MACOS_TITLEBAR_HEIGHT;
+        tauri::PhysicalPosition::new(
+            self.origin.0 + (x * self.zoom * self.scale).round() as i32,
+            self.origin.1 + (top * self.scale).round() as i32,
+        )
+    }
+
+    pub(crate) fn size(&self, width: f64, height: f64) -> tauri::PhysicalSize<u32> {
+        let physical = |length: f64| (length * self.zoom * self.scale).round().max(1.0) as u32;
+        tauri::PhysicalSize::new(physical(width), physical(height))
+    }
+}
+
+pub(crate) fn game_zoom(app: &tauri::AppHandle) -> f64 {
+    app.try_state::<AppState>()
+        .map(|state| *crate::lock_or_recover(&state.overlay.game_zoom, "game_zoom"))
+        .unwrap_or(1.0)
+}
+
+/// Cover the whole game window with the 大破 dialog. Unlike every other
+/// overlay it takes the mouse on purpose until the player confirms.
+pub(crate) fn show_taiha_dialog(app: &tauri::AppHandle, ships: &[String]) -> Result<(), String> {
+    app.state::<AppState>()
+        .overlay
+        .taiha_dialog_visible
+        .store(true, Ordering::Relaxed);
+    fit_taiha_dialog(app)?;
+    let ships = serde_json::to_string(ships).map_err(|error| error.to_string())?;
+    app.get_webview("game-overlay")
+        .ok_or("Overlay not found")?
+        .eval(format!("window.showTaihaWarning({ships})"))
+        .map_err(|error| error.to_string())
+}
+
+/// Follow the game window size while the 大破 dialog is up.
+pub(crate) fn fit_taiha_dialog(app: &tauri::AppHandle) -> Result<(), String> {
+    if !app
+        .state::<AppState>()
+        .overlay
+        .taiha_dialog_visible
+        .load(Ordering::Relaxed)
+    {
+        return Ok(());
+    }
+    let size = app
+        .get_window("game")
+        .ok_or("Game window not found")?
+        .inner_size()
+        .map_err(|error| error.to_string())?;
+    let overlay = app.get_webview("game-overlay").ok_or("Overlay not found")?;
+    overlay
+        .set_position(tauri::LogicalPosition::new(0.0, 0.0))
+        .map_err(|error| error.to_string())?;
+    overlay.set_size(size).map_err(|error| error.to_string())
+}
+
+/// Close the 大破 dialog and give the mouse back to the game.
 #[tauri::command]
 pub(crate) fn dismiss_overlay(app: tauri::AppHandle, state: State<AppState>) -> Result<(), String> {
-    let minimap_on = state.prefs.minimap_enabled.load(Ordering::Relaxed);
-    if minimap_on {
-        show_minimap_overlay(&app)?;
-    } else {
-        set_overlay_visible(app, false)?;
-    }
-    Ok(())
+    state
+        .overlay
+        .taiha_dialog_visible
+        .store(false, Ordering::Relaxed);
+    app.get_webview("game-overlay")
+        .ok_or("Overlay not found")?
+        .set_size(tauri::LogicalSize::new(1.0, 1.0))
+        .map_err(|error| error.to_string())
 }
 
-/// Minimap overlay defaults and constraints
-pub(crate) const MINIMAP_DEFAULT_W: f64 = 310.0;
-pub(crate) const MINIMAP_DEFAULT_H: f64 = 210.0;
-const MINIMAP_MIN_W: f64 = 200.0;
-const MINIMAP_MAX_W: f64 = 600.0;
-const MINIMAP_MARGIN: f64 = 6.0;
-/// Aspect ratio: 5:3 map + titlebar(18px) + footer(~24px) overhead
-const MINIMAP_ASPECT: f64 = 0.68; // h/w ratio
-
-/// Position overlay to minimap area (saved position or default bottom-right)
-pub fn show_minimap_overlay(app: &tauri::AppHandle) -> Result<(), String> {
-    let overlay = app.get_webview("game-overlay").ok_or_else(|| {
-        log::warn!("[Minimap] game-overlay webview not found in show_minimap_overlay");
-        "Overlay not found".to_string()
-    })?;
-    let win = app.get_window("game").ok_or_else(|| {
-        log::warn!("[Minimap] game window not found in show_minimap_overlay");
-        "Game window not found".to_string()
-    })?;
-    let phys = win.inner_size().map_err(|e| e.to_string())?;
-    let scale = win.scale_factor().unwrap_or(1.0);
-    let logical = phys.to_logical::<f64>(scale);
-
-    let state = app.state::<AppState>();
-    let (mw, mh) = *crate::lock_or_recover(&state.overlay.minimap_size, "minimap_size");
-    let zoom = *crate::lock_or_recover(&state.overlay.game_zoom, "game_zoom");
-    let bar_h = CONTROL_BAR_HEIGHT * zoom;
-
-    let saved_pos = *crate::lock_or_recover(&state.overlay.minimap_position, "minimap_position");
-    let (x, y) = match saved_pos {
-        Some((sx, sy)) => {
-            let x = sx.max(0.0).min(logical.width - mw);
-            let y = sy.max(bar_h).min(logical.height - mh);
-            (x, y)
-        }
-        None => {
-            let x = logical.width - mw - MINIMAP_MARGIN;
-            let y = logical.height - mh - MINIMAP_MARGIN;
-            (x, y)
-        }
-    };
-
-    overlay
-        .set_position(tauri::LogicalPosition::new(x, y))
-        .map_err(|e| e.to_string())?;
-    overlay
-        .set_size(tauri::LogicalSize::new(mw, mh))
-        .map_err(|e| e.to_string())?;
-    Ok(())
-}
-
-/// Toggle minimap on/off (called from game control bar)
 #[tauri::command]
-pub(crate) async fn toggle_minimap(
+pub(crate) async fn set_minimap_enabled(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     game_state: State<'_, crate::api::models::GameState>,
+    enabled: bool,
 ) -> Result<bool, String> {
-    let was_enabled = state.prefs.minimap_enabled.load(Ordering::Relaxed);
-    let enabled = !was_enabled;
     state
         .prefs
         .minimap_enabled
         .store(enabled, Ordering::Relaxed);
-
     crate::settings::persist_flag(&app, crate::settings::MINIMAP_ENABLED, enabled)?;
 
-    let overlay = app.get_webview("game-overlay").ok_or("Overlay not found")?;
     if enabled {
-        // Immediately show minimap with current sortie data if in sortie
+        // Outside a sortie there is no map to show yet.
         let inner = game_state.inner.read().await;
         if let Some(sortie) = inner.sortie.battle_logger.active_sortie_ref() {
             crate::api::send_minimap_data(&app, sortie);
         }
-        // If no active sortie, overlay stays 1x1 — nothing to show
     } else {
-        let _ = overlay.eval("window.hideMinimap()");
-        overlay
-            .set_size(tauri::LogicalSize::new(1.0, 1.0))
-            .map_err(|e| e.to_string())?;
+        crate::minimap_window::clear(&app);
     }
+    crate::control_bar::notify_overlay_settings(&app);
     Ok(enabled)
 }
 
@@ -220,331 +290,77 @@ pub(crate) fn get_minimap_enabled(state: State<AppState>) -> bool {
     state.prefs.minimap_enabled.load(Ordering::Relaxed)
 }
 
-/// Move minimap overlay by delta (called from overlay JS during drag)
-#[tauri::command]
-pub(crate) fn move_minimap(
-    app: tauri::AppHandle,
-    state: State<AppState>,
-    dx: f64,
-    dy: f64,
-) -> Result<(), String> {
-    let overlay = app.get_webview("game-overlay").ok_or("Overlay not found")?;
-    let win = app.get_window("game").ok_or("Game window not found")?;
-    let phys = win.inner_size().map_err(|e| e.to_string())?;
-    let scale = win.scale_factor().unwrap_or(1.0);
-    let logical = phys.to_logical::<f64>(scale);
+/// Battle info sits between the phase heading and the enemy formation, the
+/// only strip at the top that stays empty during a battle.
+const BATTLE_INFO_CANVAS_POSITION: (f64, f64) = (450.0, 6.0);
 
-    let (mw, mh) = *crate::lock_or_recover(&state.overlay.minimap_size, "minimap_size");
-    let zoom = *crate::lock_or_recover(&state.overlay.game_zoom, "game_zoom");
-    let bar_h = CONTROL_BAR_HEIGHT * zoom;
-
-    let cur_pos = overlay.position().map_err(|e| e.to_string())?;
-    let cur_logical = cur_pos.to_logical::<f64>(scale);
-
-    let x = (cur_logical.x + dx).max(0.0).min(logical.width - mw);
-    let y = (cur_logical.y + dy).max(bar_h).min(logical.height - mh);
-
-    overlay
-        .set_position(tauri::LogicalPosition::new(x, y))
-        .map_err(|e| e.to_string())?;
-
-    *crate::lock_or_recover(&state.overlay.minimap_position, "minimap_position") = Some((x, y));
-
-    crate::settings::persist_json(&app, crate::settings::MINIMAP_POSITION, &(x, y))?;
-
-    Ok(())
-}
-
-/// Resize minimap overlay (called from overlay JS during resize drag)
-#[tauri::command]
-pub(crate) fn resize_minimap(
-    app: tauri::AppHandle,
-    state: State<AppState>,
-    w: f64,
-) -> Result<(), String> {
-    let new_w = w.clamp(MINIMAP_MIN_W, MINIMAP_MAX_W);
-    let new_h = (new_w * MINIMAP_ASPECT).round();
-
-    *crate::lock_or_recover(&state.overlay.minimap_size, "minimap_size") = (new_w, new_h);
-    show_minimap_overlay(&app)?;
-
-    crate::settings::persist_json(&app, crate::settings::MINIMAP_SIZE, &(new_w, new_h))?;
-
-    Ok(())
-}
-
-/// Expedition notification window dimensions
-const EXPEDITION_NOTIFY_W: f64 = 250.0;
-const EXPEDITION_NOTIFY_ITEM_H: f64 = 18.0;
-const EXPEDITION_NOTIFY_BASE_H: f64 = 28.0;
-const EXPEDITION_NOTIFY_MARGIN: f64 = 8.0;
-
-#[derive(Debug, serde::Deserialize, serde::Serialize)]
-pub(crate) struct ExpeditionNotifyItem {
-    fleet_id: i32,
-    mission_name: String,
-}
-
-/// Show expedition completion notification at top-right of game window
-#[tauri::command]
-pub(crate) fn show_expedition_notification(
-    app: tauri::AppHandle,
-    state: State<AppState>,
-    notifications: Vec<ExpeditionNotifyItem>,
-) -> Result<(), String> {
-    let notify_win = app
-        .get_window("expedition-notify")
-        .ok_or("Notification window not found")?;
-    let game_win = app.get_window("game").ok_or("Game window not found")?;
-
-    let scale = game_win.scale_factor().unwrap_or(1.0);
-    let phys_pos = game_win.inner_position().map_err(|e| e.to_string())?;
-    let phys_size = game_win.inner_size().map_err(|e| e.to_string())?;
-
-    let notify_h = EXPEDITION_NOTIFY_BASE_H + notifications.len() as f64 * EXPEDITION_NOTIFY_ITEM_H;
-    let top_offset = MACOS_TITLEBAR_HEIGHT + CONTROL_BAR_HEIGHT + EXPEDITION_NOTIFY_MARGIN;
-
-    let x = phys_pos.x + phys_size.width as i32
-        - ((EXPEDITION_NOTIFY_W + EXPEDITION_NOTIFY_MARGIN) * scale) as i32;
-    let y = phys_pos.y + (top_offset * scale) as i32;
-
-    notify_win
-        .set_position(tauri::PhysicalPosition::new(x, y))
-        .map_err(|e| e.to_string())?;
-    notify_win
-        .set_size(tauri::LogicalSize::new(EXPEDITION_NOTIFY_W, notify_h))
-        .map_err(|e| e.to_string())?;
-
-    if let Some(wv) = app.get_webview("expedition-notify-content") {
-        if let Err(e) = wv.set_size(tauri::LogicalSize::new(EXPEDITION_NOTIFY_W, notify_h)) {
-            log::warn!("[ExpeditionNotify] failed to set webview size: {}", e);
-        }
-        let json = serde_json::to_string(&notifications).unwrap_or_default();
-        if let Err(e) = wv.eval(format!("window.showNotifications({})", json)) {
-            log::warn!("[ExpeditionNotify] failed to eval JS: {}", e);
-        }
-    } else {
-        log::warn!("[ExpeditionNotify] expedition-notify-content webview not found");
-    }
-
-    if let Err(e) = notify_win.show() {
-        log::warn!("[ExpeditionNotify] failed to show window: {}", e);
-    }
-    state
-        .overlay
-        .expedition_notify_visible
-        .store(true, Ordering::Relaxed);
-    Ok(())
-}
-
-/// Hide expedition completion notification
-#[tauri::command]
-pub(crate) fn hide_expedition_notification(
-    app: tauri::AppHandle,
-    state: State<AppState>,
-) -> Result<(), String> {
-    if let Some(win) = app.get_window("expedition-notify") {
-        let _ = win.hide();
-    }
-    state
-        .overlay
-        .expedition_notify_visible
-        .store(false, Ordering::Relaxed);
-    Ok(())
-}
-
-/// Reposition expedition notification to follow the game window
-pub(crate) fn reposition_expedition_notification(app: &tauri::AppHandle) {
-    let state = app.state::<AppState>();
-    if !state
-        .overlay
-        .expedition_notify_visible
-        .load(Ordering::Relaxed)
-    {
-        return;
-    }
-    let game_win = match app.get_window("game") {
-        Some(w) => w,
-        None => return,
-    };
-    let notify_win = match app.get_window("expedition-notify") {
-        Some(w) => w,
-        None => return,
-    };
-
-    let scale = game_win.scale_factor().unwrap_or(1.0);
-    let phys_pos = match game_win.inner_position() {
-        Ok(p) => p,
-        Err(_) => return,
-    };
-    let phys_size = match game_win.inner_size() {
-        Ok(s) => s,
-        Err(_) => return,
-    };
-
-    let top_offset = MACOS_TITLEBAR_HEIGHT + CONTROL_BAR_HEIGHT + EXPEDITION_NOTIFY_MARGIN;
-    let x = phys_pos.x + phys_size.width as i32
-        - ((EXPEDITION_NOTIFY_W + EXPEDITION_NOTIFY_MARGIN) * scale) as i32;
-    let y = phys_pos.y + (top_offset * scale) as i32;
-
-    if let Err(e) = notify_win.set_position(tauri::PhysicalPosition::new(x, y)) {
-        log::warn!("[ExpeditionNotify] failed to reposition: {}", e);
-    }
-}
-
-const EXERCISE_NOTIFY_W: f64 = 360.0;
-const EXERCISE_NOTIFY_H: f64 = 70.0;
-const EXERCISE_NOTIFY_MARGIN: f64 = 8.0;
-
-/// Show the practice-refresh warning centered above the game.
-pub(crate) fn show_exercise_notification(
-    app: &tauri::AppHandle,
-    minutes_remaining: i64,
-) -> Result<(), String> {
-    let notify_win = app
-        .get_window("exercise-notify")
-        .ok_or("Exercise notification window not found")?;
-    let game_win = app.get_window("game").ok_or("Game window not found")?;
-
-    let scale = game_win.scale_factor().unwrap_or(1.0);
-    let phys_pos = game_win.inner_position().map_err(|e| e.to_string())?;
-    let phys_size = game_win.inner_size().map_err(|e| e.to_string())?;
-    let x = phys_pos.x + (phys_size.width as i32 - (EXERCISE_NOTIFY_W * scale) as i32) / 2;
-    let top_offset = MACOS_TITLEBAR_HEIGHT + CONTROL_BAR_HEIGHT + EXERCISE_NOTIFY_MARGIN;
-    let y = phys_pos.y + (top_offset * scale) as i32;
-
-    notify_win
-        .set_position(tauri::PhysicalPosition::new(x, y))
-        .map_err(|e| e.to_string())?;
-    notify_win
-        .set_size(tauri::LogicalSize::new(
-            EXERCISE_NOTIFY_W,
-            EXERCISE_NOTIFY_H,
-        ))
-        .map_err(|e| e.to_string())?;
-
-    if let Some(webview) = app.get_webview("exercise-notify-content") {
-        webview
-            .set_size(tauri::LogicalSize::new(
-                EXERCISE_NOTIFY_W,
-                EXERCISE_NOTIFY_H,
-            ))
-            .map_err(|e| e.to_string())?;
-        webview
-            .eval(format!(
-                "window.showExerciseAlert({})",
-                minutes_remaining.clamp(1, 15)
-            ))
-            .map_err(|e| e.to_string())?;
-    }
-
-    notify_win.show().map_err(|e| e.to_string())?;
-    app.state::<AppState>()
-        .overlay
-        .exercise_notify_visible
-        .store(true, Ordering::Relaxed);
-    Ok(())
-}
-
-pub(crate) fn hide_exercise_notification(app: &tauri::AppHandle) {
-    if let Some(window) = app.get_window("exercise-notify") {
-        let _ = window.hide();
-    }
-    app.state::<AppState>()
-        .overlay
-        .exercise_notify_visible
-        .store(false, Ordering::Relaxed);
-}
-
-pub(crate) fn reposition_exercise_notification(app: &tauri::AppHandle) {
-    if !app
-        .state::<AppState>()
-        .overlay
-        .exercise_notify_visible
-        .load(Ordering::Relaxed)
-    {
-        return;
-    }
-
-    let Some(game_win) = app.get_window("game") else {
-        return;
-    };
-    let Some(notify_win) = app.get_window("exercise-notify") else {
-        return;
-    };
-    let Ok(phys_pos) = game_win.inner_position() else {
-        return;
-    };
-    let Ok(phys_size) = game_win.inner_size() else {
-        return;
-    };
-    let scale = game_win.scale_factor().unwrap_or(1.0);
-    let x = phys_pos.x + (phys_size.width as i32 - (EXERCISE_NOTIFY_W * scale) as i32) / 2;
-    let top_offset = MACOS_TITLEBAR_HEIGHT + CONTROL_BAR_HEIGHT + EXERCISE_NOTIFY_MARGIN;
-    let y = phys_pos.y + (top_offset * scale) as i32;
-    let _ = notify_win.set_position(tauri::PhysicalPosition::new(x, y));
-}
-
-/// Reposition the battle-info overlay to follow the game window.
-/// Mirrors the positioning math in `battle_info::show_battle_info_overlay` so
-/// that move/resize events keep the overlay anchored to the top-left of the
-/// game canvas, just below the control bar.
 pub(crate) fn reposition_battle_info(app: &tauri::AppHandle) {
-    let battle_info_win = match app.get_window("battle-info") {
-        Some(w) => w,
-        None => return,
-    };
-    // Only reposition if currently shown — avoids moving a hidden window.
-    if !battle_info_win.is_visible().unwrap_or(false) {
+    let Some(window) = app.get_window("battle-info") else {
         return;
-    }
-    let game_win = match app.get_window("game") {
-        Some(w) => w,
-        None => return,
     };
-
-    let scale = game_win.scale_factor().unwrap_or(1.0);
-    let inner_pos = match game_win.inner_position() {
-        Ok(p) => p,
-        Err(_) => return,
-    };
-    let zoom = app
-        .try_state::<AppState>()
-        .map(|s| *crate::lock_or_recover(&s.overlay.game_zoom, "game_zoom"))
-        .unwrap_or(1.0);
-    let bar_h = CONTROL_BAR_HEIGHT * zoom;
-    let margin = 8.0;
-
-    let x = inner_pos.x + (margin * scale) as i32;
-    let y = inner_pos.y + ((bar_h + margin) * scale) as i32;
-
-    if let Err(e) = battle_info_win.set_position(tauri::PhysicalPosition::new(x, y)) {
-        log::warn!("[BattleInfo] failed to reposition: {}", e);
+    let (x, y) = BATTLE_INFO_CANVAS_POSITION;
+    let result = GameCanvas::current(app).and_then(|canvas| {
+        window
+            .set_position(canvas.position(x, y))
+            .map_err(|error| error.to_string())
+    });
+    if let Err(error) = result {
+        log::warn!("[BattleInfo] failed to position: {error}");
     }
 }
 
-/// Reposition the formation hint window to follow the game window
-pub(crate) fn reposition_formation_hint(app: &tauri::AppHandle) {
-    let state = app.state::<AppState>();
-    let rect = *crate::lock_or_recover(&state.overlay.formation_hint_rect, "formation_hint_rect");
-    if !rect.visible {
-        return;
-    }
-    let game_win = match app.get_window("game") {
-        Some(w) => w,
-        None => return,
+/// Keep the formation hint on its button after the game window moved or changed
+/// its zoom.
+pub(crate) fn reposition_formation_hint(app: &tauri::AppHandle) -> Result<(), String> {
+    let rect = *crate::lock_or_recover(
+        &app.state::<AppState>().overlay.formation_hint_rect,
+        "formation_hint_rect",
+    );
+    let Some((x, y, width, height)) = rect else {
+        return Ok(());
     };
-    let hint_win = match app.get_window("formation-hint") {
-        Some(w) => w,
-        None => return,
-    };
-    let inner_pos = match game_win.inner_position() {
-        Ok(p) => p,
-        Err(_) => return,
-    };
-    let screen_x = inner_pos.x + rect.dx;
-    let screen_y = inner_pos.y + rect.dy;
-    if let Err(e) = hint_win.set_position(tauri::PhysicalPosition::new(screen_x, screen_y)) {
-        log::warn!("[FormationHint] failed to reposition: {}", e);
+    let canvas = GameCanvas::current(app)?;
+    let position = canvas.position(x, y);
+    // Offset found by hand on macOS, on top of the title bar.
+    #[cfg(target_os = "macos")]
+    let position = tauri::PhysicalPosition::new(
+        position.x + (6.0 * canvas.scale) as i32,
+        position.y + (2.0 * canvas.scale) as i32,
+    );
+    let size = canvas.size(width, height);
+    app.get_window("formation-hint")
+        .ok_or("formation-hint window not found")?
+        .set_size(size)
+        .map_err(|error| error.to_string())?;
+    app.get_webview("formation-hint-content")
+        .ok_or("formation-hint-content webview not found")?
+        .set_size(size)
+        .map_err(|error| error.to_string())?;
+    app.get_window("formation-hint")
+        .ok_or("formation-hint window not found")?
+        .set_position(position)
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn canvas_points_follow_window_zoom_and_dpi() {
+        let canvas = GameCanvas {
+            origin: (100, 50),
+            scale: 1.5,
+            zoom: 0.5,
+        };
+        let titlebar = (MACOS_TITLEBAR_HEIGHT * 1.5) as i32;
+        let origin = canvas.position(0.0, 0.0);
+        assert_eq!((origin.x, origin.y), (100, 50 + 21 + titlebar));
+        let corner = canvas.position(1200.0, 720.0);
+        assert_eq!((corner.x, corner.y), (1000, 50 + 561 + titlebar));
+        let size = canvas.size(1200.0, 720.0);
+        assert_eq!((size.width, size.height), (900, 540));
+        // A window needs at least one pixel.
+        assert_eq!(canvas.size(0.0, 0.0), tauri::PhysicalSize::new(1, 1));
     }
 }

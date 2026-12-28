@@ -2,13 +2,17 @@ import { useState, useEffect, useMemo } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { formatImprovements } from "../../utils/format";
 import { STORAGE_KEYS } from "../../constants";
+import { matchesName } from "../../utils/text";
+import { expandSelection, groupTypes, isGroupActive, toggleGroup } from "../../utils/typeGroups";
+import { NameSearch } from "../common";
 import "../common/ListTable.css";
 import "../ships/ShipListTab.css";
 import type { EquipListResponse } from "../../types";
 
 export function EquipListTab({ portDataVersion }: { portDataVersion: number }) {
   const [data, setData] = useState<EquipListResponse | null>(null);
-  const [typeFilters, setTypeFilters] = useState<Set<number>>(() => {
+  const [query, setQuery] = useState("");
+  const [savedTypeFilters, setTypeFilters] = useState<Set<number>>(() => {
     const saved = localStorage.getItem(STORAGE_KEYS.EQUIP_TYPE_FILTERS);
     return saved ? new Set(JSON.parse(saved) as number[]) : new Set();
   });
@@ -20,25 +24,16 @@ export function EquipListTab({ portDataVersion }: { portDataVersion: number }) {
   }, [portDataVersion]);
 
   // Build type list from actual equipment data (only types that exist)
-  const types = useMemo(() => {
-    if (!data) return [];
-    const typeMap = new Map<number, string>();
-    for (const item of data.items) {
-      if (!typeMap.has(item.type_id)) {
-        typeMap.set(item.type_id, item.type_name);
-      }
-    }
-    return Array.from(typeMap.entries()).sort((a, b) => a[0] - b[0]);
-  }, [data]);
+  const types = useMemo(
+    () => groupTypes((data?.items ?? []).map((item) => [item.type_id, item.type_name] as const)),
+    [data],
+  );
+  const typeFilters = useMemo(() => expandSelection(savedTypeFilters, types), [savedTypeFilters, types]);
 
-  const toggleType = (typeId: number) => {
-    setTypeFilters((prev) => {
-      const next = new Set(prev);
-      if (next.has(typeId)) next.delete(typeId);
-      else next.add(typeId);
-      localStorage.setItem(STORAGE_KEYS.EQUIP_TYPE_FILTERS, JSON.stringify([...next]));
-      return next;
-    });
+  const toggleType = (ids: number[]) => {
+    const next = toggleGroup(typeFilters, ids);
+    setTypeFilters(next);
+    localStorage.setItem(STORAGE_KEYS.EQUIP_TYPE_FILTERS, JSON.stringify([...next]));
   };
 
   const clearTypeFilters = () => {
@@ -48,12 +43,12 @@ export function EquipListTab({ portDataVersion }: { portDataVersion: number }) {
 
   const displayItems = useMemo(() => {
     if (!data) return [];
-    let items = data.items;
+    let items = data.items.filter((item) => matchesName(item.name, query));
     if (typeFilters.size > 0) {
       items = items.filter((i) => typeFilters.has(i.type_id));
     }
     return items;
-  }, [data, typeFilters]);
+  }, [data, query, typeFilters]);
 
   if (!data) {
     return (
@@ -74,18 +69,19 @@ export function EquipListTab({ portDataVersion }: { portDataVersion: number }) {
   return (
     <div className="equip-list-tab">
       <div className="list-header">
+        <NameSearch value={query} onChange={setQuery} placeholder="装備名で探す" />
         <span className="list-count">
-          {typeFilters.size > 0
+          {displayItems.length < data.items.length
             ? `${displayItems.length}/${data.items.length}種`
             : `${data.items.length}種`}
         </span>
       </div>
       <div className="list-filters">
-        {types.map(([id, name]) => (
+        {types.map(({ name, ids }) => (
           <button
-            key={id}
-            className={`list-filter-btn ${typeFilters.size === 0 || typeFilters.has(id) ? "active" : ""}`}
-            onClick={() => toggleType(id)}
+            key={name}
+            className={`list-filter-btn ${isGroupActive(typeFilters, ids) ? "active" : ""}`}
+            onClick={() => toggleType(ids)}
           >
             {name}
           </button>
